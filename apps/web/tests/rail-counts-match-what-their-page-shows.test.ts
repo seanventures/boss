@@ -26,6 +26,10 @@ describe("the rail's project list", () => {
   });
   it("waits while the summary loads, and falls back to the shell's list only when it cannot be read", () => {
     expect(railList("loading", undefined, SHELL)).toEqual([]);
+    // First-run walk 2027-01-01: grey bars for 20 s and more while a slow summary loaded. The
+    // shell's own names stand in meanwhile, the home project (Default) never among them.
+    const shell = [...SHELL, { id: "idea-wall", name: "Idea wall" }];
+    expect(railList("loading", undefined, shell, "default").map((p) => [p.id, p.dot])).toEqual([["idea-wall", ""]]);
     expect(railList("missing", null, SHELL).map((p) => p.id)).toEqual(["default"]);
     expect(railList("error", null, SHELL).map((p) => p.id)).toEqual(["default"]);
   });

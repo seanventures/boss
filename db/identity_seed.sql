@@ -57,7 +57,7 @@ INSERT INTO identity_permissions (key, resource, action, title, description, cat
   ('org:update', 'org', 'update', 'Edit the org', 'Rename the org and change org-wide settings.', 'Org and projects', 'org', true, false, false, false, false, 1),
   ('org:delete', 'org', 'delete', 'Delete the org', 'Delete the org and everything in it.', 'Org and projects', 'org', true, false, true, false, false, 1),
   ('project:read', 'project', 'read', 'View projects', 'See a project and its settings.', 'Org and projects', 'project', false, true, false, false, false, 1),
-  ('project:create', 'project', 'create', 'Create projects', 'Create a project.', 'Org and projects', 'org', true, false, false, false, false, 1),
+  ('project:create', 'project', 'create', 'Create projects', 'Create a project.', 'Org and projects', 'org', false, false, false, false, false, 1),
   ('project:update', 'project', 'update', 'Edit projects', 'Change a project''s settings (builds at once, defaults, preflight).', 'Org and projects', 'project', true, false, false, false, false, 1),
   ('project:delete', 'project', 'delete', 'Delete projects', 'Delete a project.', 'Org and projects', 'org', true, false, true, false, false, 1),
   ('settings:read', 'settings', 'read', 'View settings', 'Read BOSS settings (non-secret values).', 'Org and projects', 'project', false, false, false, false, false, 1),

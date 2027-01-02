@@ -576,12 +576,15 @@ categories:
         roles: [owner, admin, operator, viewer, auditor]
         scope: project
         flags: [delegable]
+      # No step-up (first-run walk 2027-01-01): a new project changes nothing that exists, reaches
+      # nothing outside BOSS and is archived in one click, while starting its work (which spends)
+      # never asked for one. What IS sensitive keeps its own step-up: making a GitHub repository
+      # or importing code (repository:manage), test keys (app_secret:write), staging hosts.
       - key: project:create
         title: "Create projects"
         description: "Create a project."
         roles: [owner, admin]
         scope: org
-        flags: [step_up]
       - key: project:update
         title: "Edit projects"
         description: "Change a project's settings (builds at once, defaults, preflight)."

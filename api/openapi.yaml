@@ -39743,6 +39743,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/add-project/progress:
+    get:
+      tags:
+      - projects
+      summary: Add Project Progress
+      description: 'The steps of the caller''s own Create and start so far (the one its console named
+        with
+
+        `progress_token`), newest last: {steps: [{key, label, at}], now: label|null}.'
+      operationId: get_v1_projects_project_id_add_project_progress_96861c3e
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Token
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Add Project Progress V1 Projects  Project Id  Add Project Progress Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/add-project:
     post:
       tags:
@@ -99938,6 +99977,12 @@ components:
       title: CostReceiptSummary
     CreateAndStartBody:
       properties:
+        progress_token:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Progress Token
         context_project_id:
           type: string
           maxLength: 120

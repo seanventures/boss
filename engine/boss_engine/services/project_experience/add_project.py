@@ -814,7 +814,8 @@ def workflows(connection: Connection, project_id: str, *,
         key = str(r["workflow_key"])
         try:
             with connection.begin_nested():
-                est = estimate(connection, project_id, key, spec)
+                est = estimate(connection, project_id, key, spec,
+                               for_a_new_project=for_a_new_project)
         except Exception:  # noqa: BLE001
             est = None
         out.append({"key": key, "name": r["name"], "short": PATH_WORDS.get(key) or r["name"],

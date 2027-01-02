@@ -4,7 +4,7 @@
 // misspelt permission anywhere in apps/web is a type error.
 
 export const CATALOGUE_VERSION = 1 as const;
-export const CATALOGUE_FINGERPRINT = "43bd3c6a687b259f";
+export const CATALOGUE_FINGERPRINT = "e2e0c92e8f1ba133";
 
 export const PERMISSIONS = [
   "directory:read",
@@ -301,7 +301,7 @@ export const PERMISSION_META: Readonly<Record<Permission, PermissionMeta>> = {
   "org:update": { key: "org:update", title: "Edit the org", description: "Rename the org and change org-wide settings.", category: "Org and projects", roles: ["owner", "admin"], scope: "org", stepUp: true, delegable: false, critical: false, systemOnly: false },
   "org:delete": { key: "org:delete", title: "Delete the org", description: "Delete the org and everything in it.", category: "Org and projects", roles: ["owner"], scope: "org", stepUp: true, delegable: false, critical: true, systemOnly: false },
   "project:read": { key: "project:read", title: "View projects", description: "See a project and its settings.", category: "Org and projects", roles: ["owner", "admin", "operator", "viewer", "auditor"], scope: "project", stepUp: false, delegable: true, critical: false, systemOnly: false },
-  "project:create": { key: "project:create", title: "Create projects", description: "Create a project.", category: "Org and projects", roles: ["owner", "admin"], scope: "org", stepUp: true, delegable: false, critical: false, systemOnly: false },
+  "project:create": { key: "project:create", title: "Create projects", description: "Create a project.", category: "Org and projects", roles: ["owner", "admin"], scope: "org", stepUp: false, delegable: false, critical: false, systemOnly: false },
   "project:update": { key: "project:update", title: "Edit projects", description: "Change a project's settings (builds at once, defaults, preflight).", category: "Org and projects", roles: ["owner", "admin"], scope: "project", stepUp: true, delegable: false, critical: false, systemOnly: false },
   "project:delete": { key: "project:delete", title: "Delete projects", description: "Delete a project.", category: "Org and projects", roles: ["owner"], scope: "org", stepUp: true, delegable: false, critical: true, systemOnly: false },
   "settings:read": { key: "settings:read", title: "View settings", description: "Read BOSS settings (non-secret values).", category: "Org and projects", roles: ["owner", "admin", "operator", "viewer", "auditor"], scope: "project", stepUp: false, delegable: false, critical: false, systemOnly: false },

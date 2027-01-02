@@ -26,6 +26,19 @@ export type RailProject = { id: string; name: string; dot: "you" | "now" | "idle
   created?: string };
 
 const PROJECTS_TIP = "Projects — Every project: its work, crew, repo and deploys";
+
+/** Where Projects lives as a page. The rail's Projects is a LINK to it (first-run walk 2027-01-01:
+ *  on a loaded laptop the console took 30 s and more to become interactive, and a press on a
+ *  plain button before then did nothing, so "Projects" left the Command Center on screen). Once
+ *  the console is live the press is the shell's soft move (onGo); before, the browser opens it. */
+export const PROJECTS_HREF = "/?area=projects";
+
+/** A plain left click is the shell's to handle; a new-tab click (or any modifier) is the browser's. */
+export function softClick(e: React.MouseEvent, go: () => void): void {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  go();
+}
 const ADD_TIP = "Add a project — new from an idea, or an existing repo";
 
 const DOT_WORDS: Record<RailProject["dot"], string> = {
@@ -70,7 +83,7 @@ export function rememberLastOpened(id: string): void {
  *  summary leaves out, is never listed (or counted) from the shell's own list instead. The shell's
  *  list stands in only when the summary cannot be read at all. */
 export function railList(state: string, cards: ProjectCard[] | undefined | null,
-                         items: { id: string; name: string }[]): RailProject[] {
+                         items: { id: string; name: string }[], homeId: string | null = null): RailProject[] {
   if (cards && (state === "ready" || cards.length)) {
     return cards.filter((c) => !c.archived).map((c): RailProject => ({
       id: c.id, name: c.name, needs: c.needs_you, at: c.updated_at, created: c.created_at || undefined,
@@ -79,12 +92,19 @@ export function railList(state: string, cards: ProjectCard[] | undefined | null,
       dot: c.needs_you ? "you" : c.running ? "now" : c.stage === "onboarding" ? "idle" : "done",
     }));
   }
-  if (state === "loading") return [];
+  // WHILE THE SUMMARY LOADS the shell's own list (names, no state dots) stands in, the install's
+  // home project left out, so a slow summary shows the projects, never grey bars for 20 s and
+  // more (first-run walk 2027-01-01). With no home named, the wait stays empty as before.
+  if (state === "loading") {
+    return homeId ? items.filter((p) => p.id !== homeId).map((p): RailProject => ({ id: p.id, name: p.name, dot: "", needs: 0, at: "" })) : [];
+  }
   return items.map((p): RailProject => ({ id: p.id, name: p.name, dot: "", needs: 0, at: "" }));
 }
 
-export function ProjectsNav({ items, active, activeProjectId, onGo, open, onToggle }: {
+export function ProjectsNav({ items, homeId = null, active, activeProjectId, onGo, open, onToggle }: {
   items: { id: string; name: string }[];
+  /** The install's home project (never listed: the summary leaves it out too). */
+  homeId?: string | null;
   /** The shell's active area. */
   active: string;
   activeProjectId: string | null;
@@ -94,7 +114,7 @@ export function ProjectsNav({ items, active, activeProjectId, onGo, open, onTogg
 }) {
   const summary = usePxRead<ProjectsSummary>(PX_PATHS.summary(), parseSummary, { everyMs: 30_000, demo: () => parseSummary(FX_SUMMARY) });
   const cards = summary.data?.items;
-  const list: RailProject[] = useMemo(() => railList(summary.state, cards, items), [summary.state, cards, items]);
+  const list: RailProject[] = useMemo(() => railList(summary.state, cards, items, homeId), [summary.state, cards, items, homeId]);
   const onProjects = active === "projects";
   const onProject = active === "project";
   // The project page you are on is the one you opened last; read after that is written.
@@ -110,13 +130,13 @@ export function ProjectsNav({ items, active, activeProjectId, onGo, open, onTogg
   return (
     <div className="bx-nav-section bx-nav-projects" data-open={open || undefined} data-testid="nav-projects">
       <div className="bx-nav-projects-head">
-        <button type="button" className={`bx-nav-item${onProjects ? " active" : ""}`} aria-current={onProjects ? "page" : undefined}
-                data-area-nav="projects" data-label={PROJECTS_TIP} title={PROJECTS_TIP} onClick={onGo}>
+        <a href={PROJECTS_HREF} className={`bx-nav-item${onProjects ? " active" : ""}`} aria-current={onProjects ? "page" : undefined}
+           data-area-nav="projects" data-label={PROJECTS_TIP} title={PROJECTS_TIP} onClick={(e) => softClick(e, onGo)}>
           <Folders size={17} weight={onProjects || onProject ? "fill" : "regular"} aria-hidden />
           <span>Projects</span>
           {/* NEW while Projects is not the page you are on (wireframe 01). */}
           {onProjects ? null : <span className="bx-nav-new" data-testid="nav-projects-new">NEW</span>}
-        </button>
+        </a>
         {list.length ? (
           <button type="button" className="bx-nav-caret-btn" aria-expanded={open} aria-label={open ? "Hide the project list" : "Show the project list"}
                   onClick={onToggle} data-testid="nav-projects-toggle">
@@ -151,11 +171,11 @@ export function ProjectsNav({ items, active, activeProjectId, onGo, open, onTogg
           {open ? (
             <>
               {list.length ? (
-                <button type="button" className="bx-nav-item bx-nav-child bx-nav-all" data-testid="nav-all-projects"
-                        title="Every project, with its state" onClick={onGo}>
+                <a href={PROJECTS_HREF} className="bx-nav-item bx-nav-child bx-nav-all" data-testid="nav-all-projects"
+                   title="Every project, with its state" onClick={(e) => softClick(e, onGo)}>
                   <span className="bx-nav-ell">All projects ({list.length})</span>
                   <CaretRight size={11} weight="bold" aria-hidden />
-                </button>
+                </a>
               ) : null}
               <button type="button" className="bx-nav-item bx-nav-child" data-testid="nav-add-project"
                       title={ADD_TIP} onClick={() => openAddProject("1")}>

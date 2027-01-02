@@ -18,7 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AddProjectSheet } from "../app/start-project/add-project";
 import { resetCatalogue } from "../components/v2/templates/catalogue";
-import { detect, estimateWords, hostPort, nameFromTitle, type Preview, type Understanding, type Workflow } from "../lib/add-project";
+import { createProgressWords, defaultWhere, detect, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, type Preview, type Understanding, type Workflow } from "../lib/add-project";
+import { stagingWords } from "../app/start-project/add-project-plan";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { $$, click, mountAs, registryFixture, settle, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
@@ -126,7 +127,8 @@ describe("an idea: Helm's understanding, then Create and start", () => {
     expect(card.textContent).toContain("HelpDesk AI: email support with approved AI replies");
     // A confident heading that names the card (operator, 2026-11-08): never "Here's what I understood".
     expect(tid("ap-ub-heading")!.textContent).toBe("Project brief");
-    expect(card.textContent).toContain("From your 3 lines · edit any line");
+    // Each sentence is a line (first-run walk 2027-01-01: a four-sentence paragraph read "1 line").
+    expect(card.textContent).toContain("From your 4 lines · edit any line");
     expect(card.textContent).not.toMatch(/understood|rewrote/i);
     // The ONE brief card (app/projects/brief-card.tsx), the same New work draws.
     expect(tid("ap-ub")).not.toBeNull();
@@ -433,5 +435,127 @@ describe("BOSSAPP-1334 review: a flagged ticket, and the ticket the run records"
     if (tid("ap-egress-allow")) { await click(tid("ap-egress-allow")); await click(tid("ap-create")); }
     const sent = calls.filter((c) => c.path === "/v1/add-project");
     expect(sent.at(-1)!.body).toMatchObject({ ticket_ref: { key: "KAN-11", url: "https://fx.atlassian.net/browse/KAN-11" } });
+  });
+});
+
+// ── THE FIRST-RUN WALK (2027-01-01): a student's Create and start ─────────────────────────────
+
+const OWNERS = { project_id: "p1", owners: [{ login: "acme", type: "Organization", can_create: true, verified: true, via: "boss-acme App",
+  via_kind: "app", words: "", fixes: [] }] };
+
+/** api() plus GitHub answering that BOSS can make the repo: everything that used to flip the box. */
+function withGitHub(extra: (c: Call) => { status?: number; body: unknown } | undefined = () => undefined) {
+  return api((c) => extra(c) ?? (c.path.endsWith("/github-repository/owners") ? { body: OWNERS }
+    : c.path.endsWith("/github-repository/check") ? { body: { ok: true, full_name: "acme/helpdesk-ai", reason: "ok", words: "BOSS can make it", exists: false, owner_type: "Organization" } }
+    : undefined));
+}
+
+const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+describe("first-run walk: the code location is the person's", () => {
+  it("starts on this machine and stays there while the brief is typed and GitHub answers", async () => {
+    const calls = withGitHub();
+    await mountAs(<AddProjectSheet projectId="p1" homeId="p1" onClose={() => {}} onForm={() => {}} go={vi.fn()} />);
+    expect(tid("ap-box-code")!.dataset.where).toBe("local");
+    await type(tid("ap-input"), WORDS);
+    await enter(tid("ap-input"));
+    await wait(700);
+    await settle();
+    // Before: GitHub's "yes, BOSS can make it" moved the box to "New GitHub repo".
+    expect(tid("ap-box-code")!.dataset.where).toBe("local");
+    expect(tid("ap-box-code")!.textContent).toContain("This machine");
+    expect(calls.some((c) => c.path.endsWith("/github-repository/check"))).toBe(false);
+    expect(defaultWhere(true, { ok: true, full_name: "acme/x", reason: "ok", words: "", exists: false, owner_type: "Organization" })).toBe("local");
+  });
+
+  it("a GitHub repo is made only when the person picks it, and their pick holds", async () => {
+    const calls = withGitHub();
+    await mountAs(<AddProjectSheet projectId="p1" homeId="p1" onClose={() => {}} onForm={() => {}} go={vi.fn()} />);
+    await type(tid("ap-input"), WORDS);
+    await enter(tid("ap-input"));
+    await click(tid("ap-box-code"));
+    await click(tid("ap-where-github"));
+    await wait(700);
+    await settle();
+    expect(tid("ap-box-code")!.dataset.where).toBe("github_new");
+    expect(calls.some((c) => c.path.endsWith("/github-repository/check"))).toBe(true);
+    await click(tid("ap-where-local"));
+    await wait(700);
+    await settle();
+    expect(tid("ap-box-code")!.dataset.where).toBe("local");
+  });
+});
+
+describe("first-run walk: Create and start says what it is doing", () => {
+  it("shows the step the API is on while the press runs, and sends the press's token", async () => {
+    let release: (() => void) | null = null;
+    const calls = api((c) => (c.path.endsWith("/add-project/progress")
+      ? { body: { steps: [{ key: "checking", label: "Checking your choices…", at: "t0" }, { key: "project", label: "Creating the project…", at: "t1" },
+                          { key: "repository", label: "Setting up the repo…", at: "t2" }], now: "Setting up the repo…" } }
+      : undefined));
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && String(input).endsWith("/v1/add-project")) {
+        await new Promise<void>((r) => { release = r; });
+        return new Response(JSON.stringify({ created: true, project_id: "idea-wall", name: "Idea wall", kind: "idea", href: "", steps: [], started: { run_id: "wfr_1" } }),
+                            { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return res;
+    }));
+    await mountAs(<AddProjectSheet projectId="p1" homeId="p1" onClose={() => {}} onForm={() => {}} go={vi.fn()} />);
+    await type(tid("ap-input"), WORDS);
+    await enter(tid("ap-input"));
+    await click(tid("ap-create"));
+    await click(tid("ap-egress-allow"));
+    await click(tid("ap-create"));
+    expect(tid("ap-create-label")!.textContent).toBe("Creating…");
+    await wait(450);
+    await settle();
+    // Before: "Creating…" and nothing else, for four minutes.
+    expect(tid("ap-create-label")!.textContent).toBe("Setting up the repo…");
+    const post = calls.find((c) => c.method === "POST" && c.path === "/v1/add-project")!;
+    const token = (post.body as { progress_token: string }).progress_token;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    const read = calls.find((c) => c.path === "/v1/projects/p1/add-project/progress")!;
+    expect(new URLSearchParams(read.search).get("token")).toBe(token);
+    await act(async () => { release?.(); });
+    await settle();
+    expect(createProgressWords([])).toBe("Creating…");
+  });
+});
+
+describe("first-run walk: the words on the form are honest", () => {
+  it("counts each sentence as a line", () => {
+    expect(lineCount("An idea wall. Students post ideas. Others vote on them! The best rise?")).toBe(4);
+    expect(lineCount("One line, no full stop")).toBe(1);
+    expect(lineCount("A helpdesk, e.g. for support. It drafts replies.")).toBe(2);
+    expect(lineCount("first\n\nsecond\n")).toBe(2);
+    expect(lineCount("")).toBe(1);
+  });
+
+  it("says the minutes to a PR as a range when nothing has been measured, with why", () => {
+    const typical: Workflow = { ...STANDARD, estimate: { minutes: 140, minutes_basis: "typical", minutes_runs: 0, minutes_low: 70, minutes_high: 175, usd: null, usd_runs: 0 } };
+    expect(estimateWords(typical, "idea")).toBe("≈ 70–175 min to PR");
+    expect(estimateTip(typical)).toContain("no builds measured yet");
+    const install: Workflow = { ...STANDARD, estimate: { minutes: 25, minutes_basis: "install_history", minutes_runs: 6, minutes_low: null, minutes_high: null, usd: null, usd_runs: 0 } };
+    expect(estimateWords(install, "idea")).toBe("≈ 25 min to PR");
+    expect(estimateTip(install)).toContain("6 runs of this workflow on this install");
+  });
+
+  it("the staging box says it is looking until the hosts answer, then says one thing", () => {
+    expect(stagingWords(null, null, false)).toEqual({ value: "Checking hosts…", sub: "finding a staging host" });
+    const host = { host: "boss-1", port: 8005, suggested: true };
+    expect(stagingWords({ staging: [] }, host, false)).toEqual({ value: "boss-1:8005", sub: "suggested · free port" });
+    expect(stagingWords({ staging: [] }, null, false).sub).not.toContain("verified");
+  });
+
+  it("the Staging box never says 'no verified host yet'; a failed read stops it looking", async () => {
+    expect(stagingWords(null, null, false, true)).toEqual({ value: "Preview only", sub: "hosts not read · pick one later" });
+    api((c) => (c.path.endsWith("/add-project/preview") ? { status: 503, body: { error: "slow" } } : undefined));
+    await mountAs(<AddProjectSheet projectId="p1" homeId="p1" onClose={() => {}} onForm={() => {}} go={vi.fn()} />);
+    await type(tid("ap-input"), WORDS);
+    expect(tid("ap-box-staging")!.textContent).not.toContain("no verified host yet");
+    expect(tid("ap-staging-value")!.textContent).toBe("Preview only");
   });
 });

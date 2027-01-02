@@ -272,6 +272,110 @@ def add_project_started(project_id: str) -> dict[str, Any]:
         return add_project.started(connection, project_id)
 
 
+# ── Create and start: its progress, step by step ───────────────────────────────────────────
+
+#: A progress token the console makes per press (a random id): anything else is ignored.
+_PROGRESS_TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+#: What a person sees while Create and start runs, in the order its steps run. Each is written
+#: when its step STARTS (on its own short connection: phase 1 is one transaction, and nothing in
+#: it is visible until it commits), so the console can say what is happening now.
+PROGRESS_WORDS = {
+    "checking": "Checking your choices…",
+    "project": "Creating the project…",
+    "repository": "Setting up the repo…",
+    "team": "Setting up the team…",
+    "ready": "Checking it can run…",
+    "github": "Making the GitHub repo…",
+    "agents": "Asking the agents…",
+    "done": "Done · opening…",
+}
+
+
+def _progress_token(body: "CreateAndStartBody") -> Optional[str]:
+    token = (body.progress_token or "").strip()
+    return token if _PROGRESS_TOKEN.match(token) else None
+
+
+def _progress(token: Optional[str], actor: str, key: str) -> None:
+    """THE STEP CREATE AND START IS ON, kept where any API instance can read it (stateless: a
+    row, never process memory), with when it began, so the console shows real progress and the
+    step a slow create spent its time on is on record. Never fails the create."""
+    if not token:
+        return
+    from sqlalchemy import text
+
+    step = {"key": key, "label": PROGRESS_WORDS.get(key, key), "at": _now_iso()}
+    try:
+        with begin(_engine) as db:
+            if key == "checking":
+                db.execute(text("DELETE FROM add_project_progress "
+                                "WHERE updated_at < now() - interval '1 day'"))
+            db.execute(text(
+                "INSERT INTO add_project_progress (token, actor, steps) "
+                "VALUES (:t, :a, CAST(:s AS JSONB)) ON CONFLICT (token) DO UPDATE SET "
+                "steps = add_project_progress.steps || EXCLUDED.steps, updated_at = now() "
+                "WHERE add_project_progress.actor = EXCLUDED.actor"),
+                {"t": token, "a": actor, "s": json.dumps([step])})
+            if key == "done":
+                # THE PROFILE OF EVERY CREATE, in the log: seconds per step (keys are BOSS's own
+                # constants), so a slow create names its slow step without a reproduction.
+                kept = db.execute(text("SELECT steps FROM add_project_progress WHERE token = :t"),
+                                  {"t": token}).scalar()
+                took = step_seconds([x for x in (kept or []) if isinstance(x, dict)])
+                import logging
+
+                logging.getLogger(__name__).info(
+                    "add_project.create_steps %s total=%.1fs",
+                    " ".join(f"{k}={v:.1f}s" for k, v in took.items()), sum(took.values()))
+    except Exception:  # noqa: BLE001 — progress is a help; the create's own answer stands
+        import logging
+
+        logging.getLogger(__name__).warning("could not record a create step (%s)", key)
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def step_seconds(steps: list[dict[str, Any]], finished_at: Optional[str] = None
+                 ) -> dict[str, float]:
+    """How long each step took: from its start to the next step's start (the last one to
+    `finished_at`, when given). The slow step of a create is read from here."""
+    from datetime import datetime
+
+    out: dict[str, float] = {}
+    times = [datetime.fromisoformat(str(s["at"])) for s in steps]
+    if finished_at:
+        times.append(datetime.fromisoformat(finished_at))
+    for i, s in enumerate(steps):
+        if i + 1 < len(times):
+            out[str(s["key"])] = round((times[i + 1] - times[i]).total_seconds(), 3)
+    return out
+
+
+@router.get("/v1/projects/{project_id}/add-project/progress")
+@permit(P.PROJECT_READ, scope=Scope.project(path="project_id"))
+def add_project_progress(project_id: str, request: Request, token: str = "") -> dict[str, Any]:
+    """The steps of the caller's own Create and start so far (the one its console named with
+    `progress_token`), newest last: {steps: [{key, label, at}], now: label|null}."""
+    from sqlalchemy import text
+
+    token = token.strip()
+    if not _PROGRESS_TOKEN.match(token):
+        return {"steps": [], "now": None}
+    with begin(_engine) as db:
+        _require_project(db, project_id)
+        steps = db.execute(text(
+            "SELECT steps FROM add_project_progress WHERE token = :t AND actor = :a"),
+            {"t": token, "a": _actor(request)}).scalar()
+    steps = [s for s in (steps if isinstance(steps, list) else json.loads(steps or "[]"))
+             if isinstance(s, dict)]
+    return {"steps": steps, "now": steps[-1]["label"] if steps else None}
+
+
 # ── Create and start ────────────────────────────────────────────────────────────────────────
 
 class FolderIn(BaseModel):
@@ -309,6 +413,8 @@ MAX_FIT_CHARS = 8000
 
 class CreateAndStartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    #: The console's id for this press, so it can read the steps as they run (…/add-project/progress).
+    progress_token: Optional[str] = Field(default=None, max_length=64)
     #: The project open now: its registry, hosts and workflows were read for the picks.
     context_project_id: str = Field(..., max_length=120)
     kind: str = Field("idea", description="idea | repo | folder")
@@ -444,7 +550,12 @@ def _needs(body: "CreateAndStartBody", kind: str) -> list[tuple[str, str]]:
         out.append((P.REPOSITORY_MANAGE.value, "add_the_repository"))
     if body.folder is not None:
         out.append((P.PROJECT_UPDATE.value, "add_the_folder"))
-    if body.code_location == "local" or body.local_folder is not None or body.new_repo is not None or (
+    # A NEW APP'S OWN EMPTY REPOSITORY on this machine is part of making the project (project:create,
+    # checked by the route): nothing existing is changed, nothing leaves the machine. Bringing code
+    # in (a folder imported) and making a GitHub repository in someone's account manage
+    # repositories, with their step-up (first-run walk 2027-01-01: "Confirm it's you" stopped a
+    # solo owner's local Create and start).
+    if body.local_folder is not None or body.new_repo is not None or (
             body.folder is not None and body.folder.import_code):
         out.append((P.REPOSITORY_MANAGE.value, "keep_the_code_locally"))
     if body.captain and body.captain != "engineering_captain":
@@ -648,6 +759,8 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
         raise Refused("input", 422, {"error": "local_and_repo", "message":
                                      "Keep the code locally or pick a repository, not both."})
     actor = _actor(request)
+    token = _progress_token(body)
+    _progress(token, actor, "checking")
     ctx = identity_guard.request_auth(request)
     for permission, step in _needs(body, kind):
         _need(request, permission, step, body.project_id or None)
@@ -685,6 +798,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
             run_input = _run_input(body, brief, repos[0]["full_name"] if len(repos) == 1 else None)
     else:
         # ── PHASE 1: everything, checked, in ONE transaction ─────────────────────────────────
+        _progress(token, actor, "project")
         with begin(_engine) as db:
             _require_project(db, body.context_project_id)
             org_id = _org(db, body.context_project_id)
@@ -708,6 +822,8 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
             steps.append({"key": "project", "ok": True, "label": "Project created"})
 
             # where the code lives: repositories, or a folder on a host
+            if body.repo_ids or local_code or body.folder is not None:
+                _progress(token, actor, "repository")
             repos: list[dict[str, Any]] = []
             for repo_id in body.repo_ids:
                 try:
@@ -768,6 +884,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
                 steps.append({"key": "folder", "ok": True, "label": "Folder recorded"})
 
             # captain and crew
+            _progress(token, actor, "team")
             if body.captain and body.captain != "engineering_captain":
                 try:
                     captain.assign(db, pid, body.captain, actor=actor)
@@ -857,6 +974,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
             if kind == "idea":
                 # EVERY CHECK THE START MAKES, before anything commits: its readiness gate on the
                 # new project (with Start anyway), and the connectors' dry run.
+                _progress(token, actor, "ready")
                 run_input = _run_input(body, brief, repos[0]["full_name"] if len(repos) == 1 else None)
                 if layout:
                     run_input["repo_layout"] = layout
@@ -881,6 +999,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
     if body.new_repo is not None:
         from boss_engine.services import local_publish
 
+        _progress(token, actor, "github")
         try:
             with begin(_engine) as db:
                 done = local_publish.publish(db, _settings, pid, owner=body.new_repo.owner.strip(),
@@ -897,6 +1016,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
 
     # ── PHASE 2: start it ───────────────────────────────────────────────────────────────────
     started: dict[str, Any] = {}
+    _progress(token, actor, "agents")
     if kind != "idea":
         with begin(_engine) as db:
             view = onboarding.start(db, pid, trigger="created", actor=actor)
@@ -924,6 +1044,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
         _record_fit_on_run(pid, started.get("run_id"), body, actor)
         steps.append({"key": "start", "ok": True, "label": "Planning started"})
         href = project_href(pid, tab="overview")
+    _progress(token, actor, "done")
     return {"created": True, "project_id": pid, "name": body.name.strip(), "kind": kind,
             "href": href, "steps": steps, "started": started, "staging": staged,
             "publish": published}

@@ -3,9 +3,9 @@
 BOSS had the `project:create` permission and no route that checked it, so an org had exactly the
 projects setup and seed made (the banking case study needs three: northpeak-bank-a/-ap/-b). The
 route seeds through `bootstrap.seed_project_defaults`, the function the default project is seeded
-with, so the two cannot drift apart. Step-up follows the rule every other step-up permission
-follows: a person needs a fresh second factor (a PAT never satisfies it); a service account's own
-key is exempt (authz._step_up_exempt), exactly as it is for `org:update`.
+with, so the two cannot drift apart. Creating a project asks for NO step-up (first-run walk
+2027-01-01: "Confirm it's you" stopped a solo owner's first project): it changes nothing that
+exists and reaches nothing outside BOSS. `org:update` still steps up, a PAT never satisfying it.
 """
 from __future__ import annotations
 
@@ -173,14 +173,15 @@ def test_a_member_without_project_create_is_refused(world, client, engine, role)
     assert _rows(engine, "SELECT 1 FROM projects WHERE id = :p", p=slug) == []
 
 
-def test_a_person_steps_up_and_a_pat_never_satisfies_it(world, owner, client, engine):
+def test_creating_a_project_asks_for_no_step_up(world, owner, client, engine):
+    assert not authz.PERMISSION_META["project:create"].step_up
     for ctx in (_stale(world, owner), world.ctx(owner, mfa=False),
                 world.key_ctx(owner, ("project:create",))):
         slug = _slug("stale")
         with world.acting_as(ctx):
             got = client.post("/v1/projects", json={"name": "Stale", "slug": slug})
-        assert got.status_code == 401 and got.json().get("error") == "step_up_required", got.text
-        assert _rows(engine, "SELECT 1 FROM projects WHERE id = :p", p=slug) == []
+        assert got.status_code == 201, got.text
+        assert _rows(engine, "SELECT 1 FROM projects WHERE id = :p", p=slug) != []
 
 
 def test_a_service_account_key_creates_without_step_up_as_for_every_step_up_permission(
@@ -196,8 +197,9 @@ def test_a_service_account_key_creates_without_step_up_as_for_every_step_up_perm
     assert authz.check(key, "org:update", org).allowed
     pat = world.key_ctx(world.person(f"pat-{uuid.uuid4().hex[:4]}"), ("project:create", "org:update"))
     world.bind(pat.principal, "admin")
-    assert authz.check(pat, "project:create", org).reason == authz.check(pat, "org:update", org).reason \
-        == authz.DenyReason.STEP_UP_REQUIRED
+    # A person's PAT never satisfies a step-up (org:update); creating a project asks for none.
+    assert authz.check(pat, "org:update", org).reason == authz.DenyReason.STEP_UP_REQUIRED
+    assert authz.check(pat, "project:create", org).allowed
 
     slug = _slug("northpeak-bank-b")
     with world.acting_as(key):
@@ -290,8 +292,8 @@ def test_asked_in_plain_words_the_agent_creates_the_project(client, engine, monk
 
 
 def test_the_agents_create_project_is_governed_like_the_route(world, owner, engine):
-    """The tool is decided with the caller's own context: a person needs a fresh second factor,
-    and a member without project:create is refused (an agent's run token never holds it: the
+    """The tool is decided with the caller's own context: a member without project:create is
+    refused, and a person whose second factor lapsed still creates (no step-up) (an agent's run token never holds it: the
     permission is not delegable)."""
     from boss_engine.context import EngineContext
     from boss_engine.tools import build_discuss_read_registry
@@ -305,17 +307,17 @@ def test_the_agents_create_project_is_governed_like_the_route(world, owner, engi
     saved = (settings.authz_mode, settings.authz_router_modes)
     settings.authz_mode, settings.authz_router_modes = "enforce", ""
     try:
-        for auth, why in ((_stale(world, owner), "step_up_required"),
-                          (world.ctx(operator), "forbidden")):
+        for auth, why in ((world.ctx(operator), "forbidden"),):
             slug = _slug("tool-refused")
             out = registry.invoke("create_project", ctx, project_id=world.project_a, actor="test",
                                   args={"name": "x", "slug": slug}, auth=auth)
             assert out.get("ok") is False and why in str(out), out
             assert _rows(engine, "SELECT 1 FROM projects WHERE id = :p", p=slug) == []
-        slug = _slug("tool-made")
-        out = registry.invoke("create_project", ctx, project_id=world.project_a, actor="test",
-                              args={"name": "Tool made", "slug": slug}, auth=world.ctx(owner))
-        assert out.get("ok") is True and out["project_id"] == slug, out
+        for auth in (world.ctx(owner), _stale(world, owner)):
+            slug = _slug("tool-made")
+            out = registry.invoke("create_project", ctx, project_id=world.project_a, actor="test",
+                                  args={"name": "Tool made", "slug": slug}, auth=auth)
+            assert out.get("ok") is True and out["project_id"] == slug, out
     finally:
         settings.authz_mode, settings.authz_router_modes = saved
     assert _rows(engine, "SELECT w.org_id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "

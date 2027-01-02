@@ -594,6 +594,11 @@ textarea.idn-input { min-height: 74px; line-height: 1.45; color: var(--ink-soft)
 .idn-sheet .idn-lede2 { color: var(--muted); font-size: 0.68421rem; line-height: 1.45; margin: 0 0 12px; }
 .idn-sheet .idn-need { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 14px; }
 .idn-sheet .idn-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+/* "your BOSS team": who is in it, one click away (first-run walk 2027-01-01). */
+.idn-sheet .idn-team { margin: -6px 0 12px; font-size: inherit; color: var(--muted); }
+.idn-sheet .idn-team summary { cursor: pointer; width: fit-content; }
+.idn-sheet .idn-team-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.idn-sheet .idn-team-list li { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); min-width: 0; }
 .idn-sheet .idn-fine { font-size: 0.63158rem; color: var(--faint); margin-top: 12px; text-align: center; line-height: 1.5; }
 .idn-sheet-h { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 16px; }
 .idn-ok-ico { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); flex: none; }

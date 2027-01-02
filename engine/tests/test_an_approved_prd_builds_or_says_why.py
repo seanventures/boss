@@ -164,6 +164,49 @@ class TestRepositoryHasCode:
             pd.repository_has_code(_Gh(status=401))
 
 
+class _LocalGh:
+    """A repository on this machine: it answers no GitHub call, only its own file listing."""
+
+    def __init__(self, paths=None, sha="abc"):
+        self.paths, self.sha = paths or [], sha
+
+    repository_full_name = "local_p/r"
+
+    def default_branch_sha(self):
+        return "main", self.sha
+
+    def _request(self, method, path, *_a, **_k):
+        from boss_engine.services.local_repo_host import LocalHostUnsupported
+
+        raise LocalHostUnsupported(f"{method} {path} is a GitHub call")
+
+    def list_paths(self, _branch, *, limit=20000):
+        return self.paths
+
+
+class TestRepositoryHasCodeOnThisMachine:
+    """An approved PRD on a first-run project (its code on this machine) must start its build:
+    the has-code check read a GitHub tree, which a local repository cannot answer."""
+
+    @pytest.fixture(autouse=True)
+    def _as_a_local_adapter(self, monkeypatch):
+        from boss_engine.services import local_repo_host
+
+        monkeypatch.setattr(local_repo_host, "LocalGitAdapter", _LocalGh)
+
+    def test_a_repository_with_no_commit_has_none(self):
+        assert pd.repository_has_code(_LocalGh(sha="")) is False
+
+    def test_a_fresh_repository_with_a_readme_has_none(self):
+        assert pd.repository_has_code(_LocalGh(["README.md", "LICENSE", ".gitignore"])) is False
+
+    def test_a_codebase_has_code(self):
+        assert pd.repository_has_code(_LocalGh(["README.md", "src/app.py", "package.json"])) is True
+
+    def test_a_directory_of_new_repo_files_is_not_code_by_its_name_alone(self):
+        assert pd.repository_has_code(_LocalGh([".github/workflows/ci.yml", "README.md"])) is False
+
+
 def test_a_scaffold_is_never_seeded_through_the_install_default():
     with pytest.raises(ValueError):
         pd.seed_web_scaffold(SimpleNamespace(), work_branch="boss/code/x", name="app")

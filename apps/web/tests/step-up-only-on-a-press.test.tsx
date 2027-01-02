@@ -118,7 +118,7 @@ const STEP_UP_ACTIONS = [
   "infra:terminate", "integration:manage", "kms_key:manage", "mcp_server:review",
   "model_provider:manage", "model_provider:rotate", "oidc:admin", "oidc_client:manage",
   "oidc_pool_user:manage", "org:delete", "org:update", "owner:assign", "pack:install",
-  "pipeline:manage", "policy:manage", "project:create", "project:delete", "project:update",
+  "pipeline:manage", "policy:manage", "project:delete", "project:update",
   "reliability:manage", "repository:manage", "repository:register", "role_binding:assign",
   "sandbox:exec", "secret:manage", "security_policy:manage", "service_account:manage",
   "service_account_key:manage", "session:revoke", "settings:update", "setup:manage",

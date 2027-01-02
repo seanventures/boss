@@ -576,7 +576,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   }, [nodes, steps]);
   const minutesTitle = est?.minutes_basis === "history"
     ? `Median agent time to the pull request over the last ${est.minutes_runs} run${est.minutes_runs === 1 ? "" : "s"} of this workflow here`
-    : "The steps' typical time — no run of this workflow here yet";
+    : est?.minutes_basis === "install_history"
+      ? `Median agent time to the pull request over the last ${est.minutes_runs} run${est.minutes_runs === 1 ? "" : "s"} of this workflow on this install (none in this project yet)`
+      : "The steps' typical time — no run of this workflow here yet";
   // THE ESTIMATE RANGE (G10): "Estimated: $0.40–$1.80" from this project's runs, or the
   // pricing-table fallback before it has any; the bare median only when no range came.
   const estWords = est ? [est.minutes ? `≈ ${est.minutes} min` : "", estimateRangeWords(est)].filter(Boolean).join(" · ") : "";

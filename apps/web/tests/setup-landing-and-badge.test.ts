@@ -1,5 +1,5 @@
 /**
- * First sign-in lands on Setup while setup is not ready, and the rail badge counts
+ * First sign-in lands on Projects' first run while setup is not done (never on Setup), and the rail badge counts
  * what is unfinished or failing — both from the same GET /v1/setup the board renders.
  */
 import { describe, expect, it } from "vitest";
@@ -15,9 +15,13 @@ describe("landing", () => {
     expect(landingArea("", summarize(repoDone()))).toBe("projects");
   });
 
-  it("an older summary without get_started still opens Setup", () => {
+  it("never lands on Setup: an unfinished setup is the first run's checklist and the rail badge", () => {
+    // First-run walk 2027-01-01: the first page was Setup with a red "3 problems" on one load and
+    // the Command Center on the next. It is the same calm page every time now.
     const { get_started: _drop, ...older } = summarize(firstRun());
-    expect(landingArea(undefined, older)).toBe("setup");
+    expect(landingArea(undefined, older)).toBeNull();
+    expect(landingArea(undefined, summarize(everyRed()))).not.toBe("setup");
+    expect(landingArea(undefined, { ...summarize(everyRed()), get_started: false })).toBeNull();
   });
 
   it("never overrides an area the operator asked for, and leaves a ready install alone", () => {

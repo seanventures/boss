@@ -280,8 +280,12 @@ def test_the_plan_changes_with_the_kind_and_the_picked_workflow(world, client, p
         picked = client.get(f"/v1/projects/{pid}/work/plan",
                             params={"kind": "bug", "workflow_key": picked_key}).json()
     assert picked["workflow"]["key"] == picked_key and picked["workflow"]["chosen"] == "picked"
-    # Never run here: the time is the steps' typical minutes, and there is no cost figure.
-    assert picked["estimate"]["minutes_basis"] == "typical"
+    # Never run here: the time is the install's runs of it, else the steps' typical minutes as a
+    # range (first-run walk 2027-01-01), and there is no cost figure.
+    est = picked["estimate"]
+    assert est["minutes_basis"] in ("install_history", "typical")
+    if est["minutes_basis"] == "typical":
+        assert est["minutes_low"] < est["minutes_high"]
     assert picked["estimate"]["usd"] is None
     assert [n["key"] for n in picked["nodes"]] != [n["key"] for n in bug["nodes"]]
 

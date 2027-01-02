@@ -38,6 +38,34 @@ function names(list: { name: string }[]): string {
   return `${list.slice(0, -1).map((a) => a.name).join(", ")} and ${list[list.length - 1].name}`;
 }
 
+/** Up to this many agents are named in the heading; more are "your BOSS team", listed below it. */
+export const CONSENT_NAMES_MAX = 2;
+
+/** THE CONSENT QUESTION, SHORT (first-run walk 2027-01-01: nine role names in one heading, "a wall
+ *  of jargon for a 15-year-old"): one or two agents are named; a team is "your BOSS team", and
+ *  who is in it is one click away (the collapsible list under the heading). */
+export function consentTitle(agents: { name: string }[]): string {
+  if (agents.length > CONSENT_NAMES_MAX) return "Let your BOSS team act for you on this project?";
+  return `Let ${names(agents)} act for you?`;
+}
+
+/** The team behind "your BOSS team": a collapsed list, each agent with its face and name. */
+function ConsentTeam({ agents }: { agents: ConsentRequest["agents"] }) {
+  if (agents.length <= CONSENT_NAMES_MAX) return null;
+  return (
+    <details className="idn-team" data-testid="consent-team">
+      <summary>{agents.length} agents on the team</summary>
+      <ul className="idn-team-list">
+        {agents.map((a) => (
+          <li key={a.id} data-testid={`consent-team-${a.id}`}>
+            <AgentAvatar agent={a.role_key ?? a.name} size={18} /> {a.name}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /**
  * WHY A GRANT WAS REFUSED, IN WORDS (round 3: the sheet said only "That didn't work" when the API
  * answered 403 github_access_lacking, a person with no GitHub access of their own granting an
@@ -83,7 +111,7 @@ function PlainConsentSheet({ request, onClose }: { request: ConsentRequest; onCl
     setBusy(duration.kind);
     setError(null);
     try {
-      const grant = await guarded(`Let ${names(request.agents)} act for you.`, () =>
+      const grant = await guarded(request.agents.length > CONSENT_NAMES_MAX ? "Let your BOSS team act for you." : `Let ${names(request.agents)} act for you.`, () =>
         idPost<{ id: string }>("/v1/identity/me/delegations", grantBodyFor(request, duration)));
       request.onDecided?.(grant.id);
       onClose();
@@ -99,7 +127,7 @@ function PlainConsentSheet({ request, onClose }: { request: ConsentRequest; onCl
       // waits on this answer; drawn inside the shell's stacking context it sat under that sheet,
       // unseen, and the press hung on "Creating…".
       layer="step-up"
-      title={`Let ${names(request.agents)} act for you?`}
+      title={consentTitle(request.agents)}
       icon={<span className="idn-stack" aria-hidden>{request.agents.slice(0, 3).map((a) => <AgentAvatar key={a.id} agent={a.role_key ?? a.name} size={26} />)}</span>}
       onClose={() => { request.onDecided?.(null); onClose(); }}
       testId="consent-sheet"
@@ -107,6 +135,7 @@ function PlainConsentSheet({ request, onClose }: { request: ConsentRequest; onCl
       <p className="idn-lede2" data-copy="prose">
         To run <b>{request.task}</b> they need a little of your access, and never more than you have.
       </p>
+      <ConsentTeam agents={request.agents} />
       {/* ONE CONSENT FOR THE WORK: a new build's consent also covers its delivery workflow. */}
       {request.covers ? <p className="idn-fine" data-copy="prose" data-testid="consent-covers">{request.covers}</p> : null}
       <div className="idn-need">

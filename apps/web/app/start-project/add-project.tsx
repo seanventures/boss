@@ -52,8 +52,8 @@ import { templatesApi } from "../../lib/templates";
 import { ageShort, hostFolders, type FolderFacts, type FolderHost } from "../../lib/host-folder";
 import { KG_PRESETS, accountsOf, allPresets, createFresh, nameFromIdea, presetsBesideGallery, projectPageHref, type Preset } from "../../lib/start-project";
 import {
-  addProjectApi, bringChoices, creatingOwners, defaultWhere, detect, doorOf, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, newAppDots, nextFreeName, repoSlug,
-  type Brief, type BriefField, type Bring, type Door, type Kind, type LocalFolder, type OwnerCredential, type Preview, type RepoCheck, type RepoRead, type Understanding,
+  addProjectApi, bringChoices, createProgressWords, creatingOwners, defaultWhere, newProgressToken, detect, doorOf, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, newAppDots, nextFreeName, repoSlug,
+  type Brief, type BriefField, type Bring, type CreateStep, type Door, type Kind, type LocalFolder, type OwnerCredential, type Preview, type RepoCheck, type RepoRead, type Understanding,
 } from "../../lib/add-project";
 import { normalizeChannel } from "../workflows/compose-plan";
 import { ReadinessPanel, asReadiness, startAnywayHint, unaccepted, type Readiness } from "../workflow-readiness-ui";
@@ -79,7 +79,7 @@ function initialPlan(): PlanState {
   return { captain: "engineering_captain", crew: null, stack: "", connectors: [], secrets: {}, workflow: "", inputs: {},
            layout: "one", repoIds: [], staging: null, stagingTouched: false, name: "", named: false, tell: "",
            when: ["needs_you", "pr_ready"], audience: "", doneWhen: [], readFirst: [], talksTo: [], mapRules: false, egressOk: false,
-           where: "local", newRepo: { owner: "", name: "", private: true } };
+           where: defaultWhere(), newRepo: { owner: "", name: "", private: true } };
 }
 
 const DRAFT_KEY = "boss.add-project.draft";
@@ -168,6 +168,10 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   const kind: Kind = door === "existing" ? (forced ?? (det.kind === "folder" ? "folder" : "repo")) : "idea";
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  // THE STEP CREATE AND START IS ON (first-run walk 2027-01-01: "Creating…" for four minutes
+  // looked frozen): read from the API while the press runs, said on the button.
+  const [progressToken, setProgressToken] = useState<string | null>(null);
+  const createSteps = useCreateProgress(projectId, busy === "create" ? progressToken : null);
   const [error, setError] = useState<string | null>(null);
   /** Where a refusal is fixed ("Connect GitHub ›" for a repository the org cannot reach yet). */
   const [fixHref, setFixHref] = useState<string | null>(null);
@@ -224,15 +228,17 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
     return () => ctl.abort();
   }, [door, projectId, localFolders]);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const mode: Kind = kind;
   useEffect(() => {
     const ctl = new AbortController();
+    setPreviewFailed(false);
     addProjectApi.preview(projectId, mode, plan.name, ctl.signal).then((p) => {
       setPreview(p);
       auto({ workflow: p.default_workflow ?? "", captain: p.captain.role_key ?? "engineering_captain" });
       const sug = p.staging.find((h) => h.suggested);
       if (sug) auto({ staging: { host_id: sug.host_id, port: sug.port } });
-    }).catch(() => undefined);
+    }).catch(() => { if (!ctl.signal.aborted) setPreviewFailed(true); });
     return () => ctl.abort();
     // The name only tunes the suggested port; re-read on the kind.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -469,8 +475,8 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   const repoName = plan.newRepo.name || nextFreeName(slug, bump);
   const [repoCheck, setRepoCheck] = useState<RepoCheck | null>(null);
   const [checking, setChecking] = useState(false);
-  const wantCheck = door === "new" && hasGitHub && !!plan.newRepo.owner && !!repoName
-    && (plan.where === "github_new" || !touched.current.has("where"));
+  // Asked only once the person picked a new GitHub repo: nothing is asked of GitHub otherwise.
+  const wantCheck = door === "new" && hasGitHub && !!plan.newRepo.owner && !!repoName && plan.where === "github_new";
   useEffect(() => {
     if (!wantCheck) return undefined;
     const ctl = new AbortController();
@@ -487,9 +493,9 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
     const t = window.setTimeout(() => { void ask(1); }, 450);
     return () => { window.clearTimeout(t); ctl.abort(); };
   }, [wantCheck, projectId, plan.newRepo.owner, repoName]);
-  // The default: on this machine with no GitHub account (or when BOSS cannot make the repo),
-  // else a new GitHub repo. Never over the person's own pick.
-  useEffect(() => { auto({ where: defaultWhere(hasGitHub, repoCheck) }); }, [hasGitHub, repoCheck, auto]);
+  // WHERE THE CODE LIVES IS THE PERSON'S: it starts on this machine (defaultWhere) and only
+  // their own pick moves it. No answer arriving later (an account found, the owner check) may
+  // flip it (first-run walk 2027-01-01: it switched itself to "New GitHub repo" mid-typing).
   useEffect(() => {
     if (repoCheck?.reason === "exists" && !plan.newRepo.name && repoCheck.full_name === `${plan.newRepo.owner}/${repoName}` && bump < 20) {
       setBump((b) => b + 1);
@@ -552,6 +558,8 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
     // inline and in view, the first time; the tick is the answer.
     if (egress.length && !plan.egressOk) { setAskEgress(true); return; }
     pressing.current = true;
+    const token = newProgressToken();
+    setProgressToken(token);
     setBusy("create"); setError(null); setFixHref(null);
     const idea = door === "new";
     const repoIds = createKind === "repo" ? [repoId] : idea && plan.where === "repo" ? plan.repoIds : [];
@@ -562,7 +570,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
     const hostFolder = createKind === "folder" && pickedFolder?.source === "host" ? pickedFolder : null;
     const localFolder = createKind === "folder" && pickedFolder?.source === "local" ? pickedFolder : null;
     const body = {
-      context_project_id: projectId, kind: createKind, name, words: idea ? ideaText.trim() : "",
+      context_project_id: projectId, kind: createKind, name, words: idea ? ideaText.trim() : "", progress_token: token,
       brief: idea && brief && !brief.raw ? brief : null,
       note: !idea ? det.note || null : null, repo_ids: repoIds,
       folder: hostFolder ? { host_id: hostFolder.hostId!, path: hostFolder.path, import_code: bring === "copy", keep_history: keepHistory } : null,
@@ -784,7 +792,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
                        title={why || (refusal ? "Starts it with the items above accepted (⌘↵)" : "Creates the project and starts it (⌘↵)")}
                        onClick={() => void create()}>
             {busy === "create" || busy === "created" ? <CircleNotch size={16} className="npx-spin" aria-hidden /> : <RocketLaunch size={16} aria-hidden />}
-            {busy === "create" ? "Creating…" : busy === "created" ? "Created · opening…" : refusal ? "Start anyway" : "Create and start"}<span className="npx-kbd2" aria-hidden>⌘↵</span>
+            <span aria-live="polite" data-testid="ap-create-label">{busy === "create" ? createProgressWords(createSteps) : busy === "created" ? "Created · opening…" : refusal ? "Start anyway" : "Create and start"}</span><span className="npx-kbd2" aria-hidden>⌘↵</span>
           </GatedButton>
           {why ? <span className="npx-why" id={`${titleId}-why`} data-testid="ap-create-why">{why}</span> : null}
         </>
@@ -969,7 +977,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
                 ))}
               </span>
             </div>
-            <PlanBoxes kind={kind} preview={preview} plan={plan} set={set} cards={cards} adapters={adapters}
+            <PlanBoxes kind={kind} preview={preview} previewFailed={previewFailed} plan={plan} set={set} cards={cards} adapters={adapters}
                        helmPicks={u?.picks ?? EMPTY_PICKS} workflow={workflow} registry={allRepos} repoLabel={repoLabel} codeName={repo?.full_name ?? pickedFolder?.path ?? ""}
                        live={helmLive} accountLogin={account} accounts={pickable} owners={owners} homeHref={homeHref} inUse={inUse}
                        newRepo={{ name: repoName, check: repoCheck, checking }} codeWhere={codeWhere} defaultProfile={defaultProfile} />
@@ -1246,4 +1254,28 @@ function RepoCard({ kind, repo, read, readError, folder, folderError, note, live
                  foot="Nothing is changed in the code until you approve a change." />
     </div>
   );
+}
+
+/** How often the Create button asks which step the press is on. */
+export const CREATE_PROGRESS_MS = 1000;
+
+/** The steps of the press named by `token`, read every CREATE_PROGRESS_MS while it runs (null
+ *  token: not running). A read that fails keeps what was said; the press's own answer decides. */
+export function useCreateProgress(projectId: string, token: string | null): CreateStep[] {
+  const [steps, setSteps] = useState<CreateStep[]>([]);
+  useEffect(() => {
+    setSteps([]);
+    if (!token) return undefined;
+    const ctl = new AbortController();
+    let timer: number | undefined;
+    const ask = () => {
+      addProjectApi.progress(projectId, token, ctl.signal)
+        .then((r) => { if (!ctl.signal.aborted && r.steps?.length) setSteps(r.steps); })
+        .catch(() => undefined)
+        .finally(() => { if (!ctl.signal.aborted) timer = window.setTimeout(ask, CREATE_PROGRESS_MS); });
+    };
+    timer = window.setTimeout(ask, 300);
+    return () => { ctl.abort(); if (timer !== undefined) window.clearTimeout(timer); };
+  }, [projectId, token]);
+  return steps;
 }

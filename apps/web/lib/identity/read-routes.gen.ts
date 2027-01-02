@@ -655,6 +655,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["process-manager/proposals", "autopilot:read"],
   ["projects/{}/add-project/name", "project:read"],
   ["projects/{}/add-project/preview", "project:read"],
+  ["projects/{}/add-project/progress", "project:read"],
   ["projects/{}/add-project/repo/{}", "repository:read"],
   ["projects/{}/add-project/started", "project:read"],
   ["projects/{}/agents", "agent:read"],

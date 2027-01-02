@@ -60,7 +60,10 @@ describe("consent without multirepo (unchanged)", () => {
     const { decided, request } = await open(BUILD_409);
     expect(request.multirepo).toBeUndefined();
     expect(tid("consent-multirepo")).toBeNull();
-    expect(document.querySelector("h2")?.textContent).toBe("Let Helm, Vera and Beacon act for you?");
+    // Three agents are "your BOSS team" (first-run walk 2027-01-01); who they are is one click away.
+    expect(document.querySelector("h2")?.textContent).toBe("Let your BOSS team act for you on this project?");
+    expect(tid("consent-team")?.textContent).toContain("3 agents on the team");
+    expect(tid("consent-team")?.textContent).toContain("Beacon");
     expect(tid("consent-durations")?.textContent).toBe("Allow for this buildAllow for 30 days Not now"); // and a way to decline (walk A-3)
     await click(tid("consent-task"));
     expect(calls[0].body).toMatchObject({ kind: "task", task_run_id: "pending:Ab12", agents: ["agt_helm", "agt_vera", "agt_beacon"] });

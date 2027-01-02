@@ -2041,7 +2041,7 @@ function ConsoleShellInner({
                 }
                 if (a.id === "projects") {
                   return (
-                    <ProjectsNav key="projects" items={projects?.items ?? []} active={railSelected ?? ""}
+                    <ProjectsNav key="projects" items={projects?.items ?? []} homeId={projects?.homeId ?? null} active={railSelected ?? ""}
                                  activeProjectId={scope.projectId ?? null} onGo={() => go("projects")}
                                  open={projectsOpen} onToggle={() => setProjectsOpen((v) => !v)} />
                   );

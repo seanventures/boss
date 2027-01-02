@@ -204,9 +204,11 @@ export function StepStrip({ w, testid = "ap-strip" }: { w: Workflow | null; test
   );
 }
 
-export function PlanBoxes({ kind, preview, plan, set, cards, adapters, helmPicks, workflow, registry, repoLabel, codeName = "", live, accountLogin, accounts = [], owners = null, homeHref, inUse, newRepo, codeWhere = null, defaultProfile = null }: {
+export function PlanBoxes({ kind, preview, plan, set, cards, adapters, helmPicks, workflow, registry, repoLabel, codeName = "", live, accountLogin, accounts = [], owners = null, homeHref, inUse, newRepo, codeWhere = null, defaultProfile = null, previewFailed = false }: {
   /** The project's default profile (the Profile choice opens on it). */
   defaultProfile?: RunProfile | null;
+  /** The hosts could not be read: the Staging box stops saying it is looking. */
+  previewFailed?: boolean;
   kind: Kind; preview: Preview | null; plan: PlanState; set: (patch: Partial<PlanState>) => void;
   cards: TemplateCard[] | null; adapters: StackAdapter[]; helmPicks: { stack: Pick | null; connectors: Pick[]; workflow: Pick | null };
   workflow: Workflow | null; registry: RegistryRepo[]; repoLabel: { v: string; s: string };
@@ -535,8 +537,12 @@ export function PlanBoxes({ kind, preview, plan, set, cards, adapters, helmPicks
           <button type="button" className="npx-node" data-testid="ap-box-staging" aria-expanded={open === "staging"} data-open={open === "staging" || undefined}
                   title="Staging target suggested from your hosts · change it" onClick={() => toggle("staging")}>
             <span className="npx-lbl">Staging<CaretDown size={11} aria-hidden /></span>
-            <span className="npx-v">{host ? hostPort(host.host, host.port) : "Preview only"}</span>
-            <span className="npx-s">{host ? (host.suggested && !plan.stagingTouched ? "suggested · free port" : "your pick") : preview?.staging.length ? "no staging yet" : "no verified host yet"}</span>
+            {/* ONE ANSWER, NOT TWO (first-run walk 2027-01-01): before the hosts are read the box
+                said "Preview only · no verified host yet", then "…:8011 suggested" seconds later,
+                as if the host were unverified. Until the read answers it says it is looking. */}
+            {(() => { const s = stagingWords(preview, host, plan.stagingTouched, previewFailed); return (<>
+              <span className="npx-v" data-testid="ap-staging-value">{s.value}</span>
+              <span className="npx-s" data-testid="ap-staging-sub">{s.sub}</span></>); })()}
           </button>
           {open === "staging" ? (
             <Pop title="Staging" icon={<HardDrives size={14} />} anchor="Staging" testid="staging" onDone={() => setOpen(null)}
@@ -730,3 +736,13 @@ function NameEdit({ plan, set, done }: { plan: PlanState; set: (p: Partial<PlanS
   );
 }
 
+
+/** What the Staging box says: looking while the hosts are read (no verdict yet), then the
+ *  suggested host, the person's pick, or Preview only — each said once, never corrected. */
+export function stagingWords(preview: { staging: Host[] } | null | undefined, host: { host: string; port: number | null; suggested?: boolean } | null | undefined,
+                             touched: boolean, failed = false): { value: string; sub: string } {
+  if (host) return { value: hostPort(host.host, host.port), sub: host.suggested && !touched ? "suggested · free port" : "your pick" };
+  if (!preview && !touched && !failed) return { value: "Checking hosts…", sub: "finding a staging host" };
+  if (!preview && failed) return { value: "Preview only", sub: "hosts not read · pick one later" };
+  return { value: "Preview only", sub: preview?.staging.length ? "no staging yet" : "no staging host yet" };
+}

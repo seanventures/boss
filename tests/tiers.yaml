@@ -21,6 +21,12 @@ P0:
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
     - engine/tests/test_a_fresh_install_can_press_build.py
+    # An approved PRD on a project whose code is on this machine starts its build (the has-code
+    # check asked GitHub, which a local repository cannot answer)
+    - engine/tests/test_an_approved_prd_builds_or_says_why.py
+    # The minutes to a PR come from history (the install's for a new app), else an honest range
+    # (first-run walk 2027-01-01: "≈ 140 min to PR" for a small app)
+    - engine/tests/test_the_build_estimate_is_calibrated.py
     # The install's model/CLI credentials read on the system path: after an upgrade every
     # Claude call was refused ("legacy system material…") while Setup said Working
     - engine/tests/test_system_credential_read_path.py
@@ -161,6 +167,10 @@ P0:
     - engine/tests/test_a_streamed_transaction_survives_a_context_switch.py
     # Every failure says what happened and what to do (BOSSAPP-1428)
     - engine/tests/test_every_failure_says_what_and_what_to_do.py
+    # BOSS's automatic retry of a failed step never acts under a person's hands: it acts only on
+    # the failure it judged (Skip/Try again in between: judged again), and a run a person is
+    # working is theirs (core-smoke retry_failed_step flake, 2026-12-30..2027-01-02)
+    - engine/tests/test_boss_never_retries_a_step_under_a_person.py
     # No mocked last mile (R5, BOSSAPP-1433): a P0/P1 test may mock the model, never the step
     # that fails for users; each preview declaration kind is started for real
     - engine/tests/test_gate_tests_never_mock_the_last_mile.py
@@ -281,6 +291,11 @@ P0:
     - apps/api/tests/test_a_stalled_api_worker_is_not_killed.py
     # Every in-memory cache evicts or has a fixed key set (WS1, 2026-12-28)
     - apps/api/tests/test_caches_stay_bounded.py
+    # A student's first run (walk 2027-01-01): Create and start says each step as it runs (and
+    # records how long each took); a local create asks no step-up, a GitHub repo still does; a
+    # sign-in from this machine and browser is not "New sign-in … Not you?" news
+    - apps/api/tests/test_a_first_run_create_is_calm.py
+    - apps/api/tests/test_a_sign_in_notice_is_news_once.py
   web:
     - apps/web/tests/every-failure-says-what-to-do.test.ts
     - apps/web/tests/console-routes-answer-what-the-console-asks.test.ts
@@ -610,6 +625,9 @@ P1:
     # browser, Ask and Guide, no guidance once the build ended
     - apps/web/tests/the-build-chat-answers-while-it-builds.test.tsx
     - apps/web/tests/a-promised-deploy-is-always-asked.test.ts
+    # The rail's Projects is a link that works before the console is live, and lists names while
+    # the summary loads (first-run walk 2027-01-01)
+    - apps/web/tests/the-rail-projects-link-works-before-the-console-is-live.test.tsx
     # Workflows and run card
     - apps/web/tests/a-step-panel-leads-with-the-run.test.tsx
     - apps/web/tests/a-chain-says-each-actor-once-and-fits-its-card.test.tsx
