@@ -29,6 +29,7 @@ import { PX_PATHS, approvalCountsOf, approvalPlaces, parseSummary, usePxRead, ty
 import { isAreaId } from "../lib/area-ids";
 import { displayTitle } from "../lib/directive-subject";
 import { PrdRecordView } from "./prd-record";
+import { PrdIteration } from "./prd-iteration";
 import { TypedAnswer, TypedDecisionForm } from "./typed-form-ui";
 import { StorageDeleteFromDecision } from "./infra/storage-delete-decision";
 import { DecisionOptions, optionsOf } from "./decision-options-ui";
@@ -1960,7 +1961,11 @@ function DecisionCardDetails({
       {monitoringPackOf(rec.monitoring_pack) ? <MonitoringPackCard pack={monitoringPackOf(rec.monitoring_pack)!} onCard /> : null}
       {decision.prd ? (
         // A MEETING'S PRD (BOSSAPP-929): rendered, with its meeting and its file in the repo.
-        <PrdRecordView prd={decision.prd} testid="decision-prd" />
+        <>
+          <PrdRecordView prd={decision.prd} testid="decision-prd" />
+          {/* NOT HAPPY WITH IT? Talk it through with its author, who redrafts it (prd_iteration). */}
+          <PrdIteration decisionId={decision.id} />
+        </>
       ) : subject ? (
         <details className="decision-plan-details">
           <summary>

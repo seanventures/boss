@@ -71,8 +71,8 @@ transport:
     calls: [create_chat_completion, create_text_response]
     why: "the CLI chat brains and FallingBackAdapter delegating to their inner adapter"
   engine/boss_engine/services/scripted_engine.py:
-    calls: [run_role]
-    why: "the scripted conformance engine: plays a script, calls no model"
+    calls: [run_role, create_text_response]
+    why: "the scripted conformance engine: plays a script, calls no model (its chat adapter's completion answers through its own text response)"
   engine/boss_engine/services/model_router/store.py:
     calls: [create_text_response]
     why: "the model router's reachability probe (one hello per model, no decision)"

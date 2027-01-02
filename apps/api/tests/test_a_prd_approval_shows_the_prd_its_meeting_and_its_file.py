@@ -339,7 +339,14 @@ def test_prd_publish_card_request_changes_creates_revised_decision_and_updates_m
     assert rec.get("revised_from_decision_id") == decision_id
     assert rec.get("revision_note") == "Add rate limiting section and 429 behavior."
     assert rec.get("meeting_run_id") == run_id
-    assert "Add rate limiting section and 429 behavior." in (rec.get("args") or {}).get("markdown", "")
+    # The note is never pasted under the PRD (feat/prd-iteration): the card holds the current
+    # version unchanged while the PRD's author redrafts from the note, queued as a prd.turn.
+    assert (rec.get("args") or {}).get("markdown", "") == PRD and rec.get("prd_version") == 1
+    with engine.connect() as db:
+        asked = db.execute(text(
+            "SELECT m.wants, m.status FROM prd_messages m JOIN prd_documents d ON d.id = m.prd_id "
+            "WHERE d.meeting_run_id = :m AND m.author_kind = 'agent'"), {"m": run_id}).all()
+    assert [tuple(r) for r in asked] == [("redraft", "pending")]
 
     out = wsr["output"]
     out = json.loads(out) if isinstance(out, str) else out

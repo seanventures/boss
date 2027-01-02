@@ -467,6 +467,7 @@ export const WRITE_OPS: Readonly<Record<string, Readonly<Record<string, WriteGat
 /** Components that write inline (apiWrite / runPress in the file itself): what their presses need. */
 export const INLINE_WRITES: Readonly<Record<string, readonly WriteGate[]>> = {
   "app/agent-quick-create.tsx": ["agent:publish"],                 // POST /v1/agent-studio/templates/{id}/install
+  "app/prd-iteration.tsx": ["decision:approve"],                   // POST /v1/decisions/{id}/prd-iteration/messages|approve
   "app/agent-ui.tsx": ["assistant:chat"],                          // /api/agent-thread, /api/agent clear
   "app/agents/create-wizard.tsx": ["agent:deploy"],               // POST /v1/agents/{role}/deployments and …/triggers
   "app/agents/crew-bundles-card.tsx": ["agent:publish"],           // POST /v1/agency-crews/{bundle_id}/install (BOSSAPP-1548)
