@@ -634,6 +634,11 @@ services:
       # memory BOSS can use (1 under 12 GB, 2 under 24 GB). BOSS_BUILD_HOST=detached runs each build
       # in a build host of its own, so an API worker restart never ends it (build_host).
       BOSS_MAX_CONCURRENT_BUILDS: ${BOSS_MAX_CONCURRENT_BUILDS:-}
+      # WHERE THE BACKGROUND LOOPS RUN (engine/boss_engine/services/background_loops.py): `process`
+      # (the default) is a scheduler process beside the API workers in this container
+      # (apps/api/scheduler.py, kept running by serve.py), so the workers only serve requests;
+      # `inline` runs the loops inside every worker as before (the rollback).
+      BOSS_API_SCHEDULER: ${BOSS_API_SCHEDULER:-process}
       # THE BUILD RUNNER (Phase 0b-A, docs/community/BUILD_RUNNER.md): `runner` (the default) runs
       # every long job (code.task, discovery.run, self_fix.build, investigation.run) in the
       # build-runner service below, so restarting, upgrading or redeploying this container never

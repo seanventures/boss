@@ -99,6 +99,8 @@ def test_main_runs_uvicorn_with_the_served_count(monkeypatch):
     monkeypatch.setenv("BOSS_API_WORKERS", "1")          # the served count, whatever WEB_CONCURRENCY says
     monkeypatch.delenv("BOSS_PREVIEW_LISTEN", raising=False)
     monkeypatch.setattr(command, "main", lambda args, prog_name: seen.append(args))
+    monkeypatch.setattr(serve.Scheduler, "start", lambda self: self)   # no scheduler process here
+    monkeypatch.setenv("BOSS_PROCESS_ROLE", "all")      # serve.main marks it; restored after
     serve.main(["--host", "127.0.0.1", "--port", "8000"])
     import os
 

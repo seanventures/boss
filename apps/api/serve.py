@@ -366,6 +366,104 @@ def install_patient_supervisor() -> None:
     multiprocess.Process.is_alive = patient_is_alive
 
 
+#: Where the install-wide background loops run (perf/loops-off-api,
+#: engine/boss_engine/services/background_loops.py): `process` (the default) is a scheduler
+#: process beside the workers (apps/api/scheduler.py), so the workers only serve requests;
+#: `inline` runs them inside the worker processes as before (the rollback).
+SCHEDULER_ENV = "BOSS_API_SCHEDULER"
+#: A scheduler that exits is started again after this long (doubling to SCHEDULER_BACKOFF_MAX).
+SCHEDULER_BACKOFF = 2.0
+SCHEDULER_BACKOFF_MAX = 60.0
+#: How long a stopping scheduler may drain before it is killed (its DRAIN_SECONDS, and a margin).
+SCHEDULER_STOP_SECONDS = 50.0
+
+
+def scheduler_mode(environ=None) -> str:
+    import os
+
+    raw = str((environ if environ is not None else os.environ).get(SCHEDULER_ENV, "") or "")
+    return "inline" if raw.strip().lower() in ("inline", "off", "0", "false", "no") else "process"
+
+
+class Scheduler:
+    """The scheduler process, kept running beside the workers: started again when it exits,
+    stopped (SIGTERM, then its drain, then SIGKILL) when the server stops."""
+
+    def __init__(self, command: list[str], env: dict[str, str]) -> None:
+        import threading
+
+        self.command, self.env = command, env
+        self.process = None
+        self.starts = 0
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._keep, name="boss-scheduler-keeper",
+                                        daemon=True)
+
+    def start(self) -> "Scheduler":
+        self._thread.start()
+        return self
+
+    def _spawn(self):
+        import subprocess
+
+        self.starts += 1
+        return subprocess.Popen(self.command, env=self.env)
+
+    def _keep(self) -> None:
+        backoff = SCHEDULER_BACKOFF
+        while not self._stopping.is_set():
+            try:
+                self.process = self._spawn()
+            except OSError as exc:
+                print(f"[serve] scheduler process not started: {exc}", flush=True)
+                self._stopping.wait(backoff)
+                backoff = min(SCHEDULER_BACKOFF_MAX, backoff * 2)
+                continue
+            began = _clock()
+            code = self.process.wait()
+            if self._stopping.is_set():
+                return
+            backoff = SCHEDULER_BACKOFF if _clock() - began > SCHEDULER_BACKOFF_MAX \
+                else min(SCHEDULER_BACKOFF_MAX, backoff * 2)
+            print(f"[serve] scheduler process exited ({code}); starting it again in "
+                  f"{backoff:.0f}s", flush=True)
+            self._stopping.wait(backoff)
+
+    def stop(self, timeout: float = SCHEDULER_STOP_SECONDS) -> None:
+        import subprocess
+
+        self._stopping.set()
+        proc = self.process
+        if proc is None or proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def start_scheduler(argv: list[str], environ: dict) -> "Scheduler | None":
+    """Under `process` mode: mark this server's workers BOSS_PROCESS_ROLE=api-worker (they keep
+    only their own process care) and start the scheduler process, which waits for this server's
+    /health before it starts the loops. None under `inline`."""
+    from boss_engine.services.background_loops import API_WORKER, ROLE_ENV, SCHEDULER
+
+    if scheduler_mode(environ) == "inline":
+        environ.pop(ROLE_ENV, None)
+        print("[serve] background loops: inline in the worker processes "
+              f"({SCHEDULER_ENV}=inline)", flush=True)
+        return None
+    environ[ROLE_ENV] = API_WORKER
+    port = _option(argv, "--port") or "8000"
+    env = {**environ, ROLE_ENV: SCHEDULER,
+           "BOSS_SCHEDULER_WAIT_URL": f"http://127.0.0.1:{port}/health"}
+    env.pop("BOSS_PREVIEW_LISTEN", None)
+    print("[serve] background loops: in a scheduler process beside the workers", flush=True)
+    return Scheduler([sys.executable, "-m", "apps.api.scheduler"], env).start()
+
+
 def main(argv: list[str] | None = None) -> None:
     import os
 
@@ -381,7 +479,12 @@ def main(argv: list[str] | None = None) -> None:
         os.environ.setdefault(key, value)
     os.environ.update(connection_environment(os.environ, int(_option(given, "--workers") or 1)))
     args = uvicorn_argv(given, str(getattr(get_settings(), "trusted_proxies", "") or ""))
-    uvicorn.main.main(args=args, prog_name="uvicorn")
+    scheduler = start_scheduler(given, os.environ)
+    try:
+        uvicorn.main.main(args=args, prog_name="uvicorn")
+    finally:
+        if scheduler is not None:
+            scheduler.stop()
 
 
 if __name__ == "__main__":

@@ -556,6 +556,9 @@ P1:
     - apps/api/tests/test_identity_authz_read_only.py
     # The harness score per change (BOSSAPP-959)
     - apps/api/tests/test_harness_score_api.py
+    # The API's workers serve requests; every install-wide loop runs once, in the scheduler
+    # process serve.py keeps beside them (perf audit 2027-01-01: loops ~46% of a core in the API)
+    - apps/api/tests/test_the_api_workers_run_no_background_loops.py
     # Approvals
     - apps/api/tests/test_an_approval_shows_what_it_will_send.py
     - apps/api/tests/test_architecture_approval_api.py

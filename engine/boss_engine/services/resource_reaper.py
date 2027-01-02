@@ -814,7 +814,11 @@ def _safe(fn: Any) -> Any:
 _THREAD: Optional[threading.Thread] = None
 
 
-def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS) -> threading.Thread:
+def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS,
+          shared: bool = True) -> threading.Thread:
+    """The reaper's loop. `shared=False` (an API worker, background_loops.API_WORKER): only this
+    process's own children, orphaned trees and stdio MCP servers, every pass; the shared passes
+    run in the scheduler process (shared=True), by the LEADER_FAMILY lease."""
     global _THREAD
     if _THREAD is not None and _THREAD.is_alive():
         return _THREAD
@@ -829,7 +833,7 @@ def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS) -> 
         while True:
             time.sleep(interval)
             try:
-                report = tick(engine, settings)
+                report = tick(engine, settings, lead=None if shared else False)
                 acted = {k: v for k, v in report.items()
                          if isinstance(v, dict) and any(
                              (isinstance(x, (int, float)) and x and k2 not in ("checked", "kept"))
@@ -840,6 +844,7 @@ def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS) -> 
             except Exception:  # noqa: BLE001
                 _log.debug("reaper tick failed", exc_info=True)
 
-    _THREAD = threading.Thread(target=_loop, name="boss-reaper", daemon=True)
+    _THREAD = threading.Thread(target=_loop, name="boss-reaper" if shared else "boss-reaper-local",
+                               daemon=True)
     _THREAD.start()
     return _THREAD
