@@ -178,6 +178,16 @@ def is_due(connection: Any, settings: Any, now: datetime) -> bool:
     return last is None or now - _utc(last) >= _interval(settings)
 
 
+def is_overdue(connection: Any, settings: Any, now: datetime) -> bool:
+    """Has the due dump waited background_io.MAX_DEFER past its interval? Read from the rows,
+    so every process agrees (no clock in memory)."""
+    from .background_io import MAX_DEFER
+
+    last = connection.execute(text(
+        "SELECT max(started_at) FROM backups WHERE kind = 'scheduled'")).scalar()
+    return last is None or now - _utc(last) >= _interval(settings) + MAX_DEFER
+
+
 def dump_url(settings: Any) -> str:
     """The URL the dump connects as: the backup role's when set, else DATABASE_URL's."""
     return str(getattr(settings, "backup_database_url", None) or "").strip() or settings.database_url
@@ -248,7 +258,10 @@ def verify(path: Path, settings: Any, runner: Runner = subprocess.run,
     """None when `pg_restore --list` reads the archive and it holds the data of every table in
     `must_hold`; otherwise why not."""
     try:
-        done = runner([getattr(settings, "backup_pg_restore", "pg_restore"), "--list", str(path)],
+        from . import background_io
+
+        done = runner(background_io.nice_argv(
+            [getattr(settings, "backup_pg_restore", "pg_restore"), "--list", str(path)]),
                       capture_output=True, text=True, timeout=VERIFY_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"verification could not run: {type(exc).__name__}: {_short(exc)}"
@@ -354,8 +367,13 @@ def run_backup(engine: Any, settings: Any = None, *, now: Optional[datetime] = N
             raise RuntimeError(refused)
         # Never --enable-row-security: pg_dump's default (row security off) fails a table it
         # cannot read in full instead of writing part of it.
-        done = runner([getattr(settings, "backup_pg_dump", "pg_dump"), "-Fc", "--no-password",
-                       "-f", str(partial)], env=_pg_env(url),
+        # Lowest CPU priority and the idle I/O class: the dump's compression and writes yield
+        # to the console and to builds (background_io).
+        from . import background_io
+
+        done = runner(background_io.nice_argv(
+                          [getattr(settings, "backup_pg_dump", "pg_dump"), "-Fc", "--no-password",
+                           "-f", str(partial)]), env=_pg_env(url),
                       capture_output=True, text=True, timeout=DUMP_TIMEOUT_SECONDS)
         if done.returncode != 0:
             raise RuntimeError(f"pg_dump failed ({done.returncode}): {_short(done.stderr)}")
@@ -696,6 +714,14 @@ def tick(engine: Any, settings: Any = None, *, now: Optional[datetime] = None,
             due = is_due(c, settings, now)
         if not due:
             return {"ran": False, "reason": "not due"}
+        # A due dump waits while a build or preview runs on a small host, at most
+        # background_io.MAX_DEFER past its time; then it runs anyway, throttled.
+        from . import background_io
+
+        with engine.connect() as c:
+            verdict = background_io.gate(c, "backup", overdue=is_overdue(c, settings, now))
+        if not verdict.run:
+            return {"ran": False, "reason": verdict.reason}
         row = run_backup(engine, settings, now=now, runner=runner,
                          uploader=uploader if uploader is not None else s3_uploader(settings))
         pruned = prune(engine, settings,

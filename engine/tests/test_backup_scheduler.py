@@ -58,6 +58,14 @@ def _settings(tmp_path: Path, **over):
     return SimpleNamespace(**base)
 
 
+def _bare(argv):
+    """The command without the priority prefix background_io.nice_argv puts in front."""
+    argv = list(argv)
+    while argv and argv[0] in ("nice", "ionice"):
+        argv = argv[3:]
+    return argv
+
+
 class FakeRunner:
     """pg_dump writes bytes to -f; pg_restore --list answers as told."""
 
@@ -72,6 +80,7 @@ class FakeRunner:
         self.envs: list[dict] = []
 
     def __call__(self, argv, **kw):
+        argv = _bare(argv)
         self.calls.append(list(argv))
         self.envs.append(kw.get("env") or {})
         if argv[0] == "pg_dump":

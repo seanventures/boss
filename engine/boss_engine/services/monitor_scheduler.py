@@ -476,8 +476,12 @@ def tick(engine, settings: Any, *, now: Optional[datetime] = None,
     def quiet():
         with begin(engine) as c:
             out["quiet_resolved"] = app_alerts.quiet_resolve(c, now)
-            mon.prune(c, now)
+            mon.prune(c, now, points=False)
     guard("quiet", quiet)
+    # The metric floor's retention is a background disk job: batched, paused, and deferred
+    # while a build or preview runs on a small host (background_io).
+    out["points_pruned"] = (guard("prune_points", lambda: mon.prune_points(engine, now))
+                            or {}).get("rows", 0)
     out["triaged"] = guard("triage", lambda: app_alerts.triage_pending(
         engine, settings, adapter=adapter)) or 0
     guard("self_check", lambda: _in_tx(engine, lambda c: self_check(c, settings, now)))

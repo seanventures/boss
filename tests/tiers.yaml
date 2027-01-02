@@ -333,6 +333,9 @@ P0:
 
 P1:
   engine:
+    # Heavy background disk work (metric floor retention, self-backups, telemetry retention)
+    # yields to builds and previews on small hosts, batched and at idle priority (perf/background-io)
+    - engine/tests/test_background_io_yields_to_interactive_work.py
     # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
     - engine/tests/test_claude_token_paste.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
