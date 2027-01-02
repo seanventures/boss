@@ -633,25 +633,25 @@ def trusted_persona(persona: Any) -> dict[str, Any]:
     # every agent's persona, and making one project read them thousands of times (3 s of
     # Create's seed on CI, first-run walk 2027-01-01).
     try:
-        key = json.dumps(persona, sort_keys=True, default=str)
+        canonical = json.dumps(persona, sort_keys=True, default=str)
     except (TypeError, ValueError):
         return _trusted_persona(persona)
-    with _TRUSTED_LOCK:
-        if key in _TRUSTED:
-            _TRUSTED.move_to_end(key)
-            return copy.deepcopy(_TRUSTED[key])
+    with _LINTED_LOCK:
+        if canonical in _LINTED:
+            _LINTED.move_to_end(canonical)
+            return copy.deepcopy(_LINTED[canonical])
     out = _trusted_persona(persona)
-    with _TRUSTED_LOCK:
-        _TRUSTED[key] = copy.deepcopy(out)
-        while len(_TRUSTED) > _TRUSTED_CAP:
-            _TRUSTED.popitem(last=False)
+    with _LINTED_LOCK:
+        _LINTED[canonical] = copy.deepcopy(out)
+        while len(_LINTED) > _LINTED_CAP:
+            _LINTED.popitem(last=False)
     return out
 
 
-#: Linted personas by their canonical JSON, newest last; at most _TRUSTED_CAP (LRU).
-_TRUSTED_CAP = 512
-_TRUSTED: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
-_TRUSTED_LOCK = threading.Lock()
+#: Linted personas by their canonical JSON, newest last; at most _LINTED_CAP (LRU).
+_LINTED_CAP = 512
+_LINTED: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_LINTED_LOCK = threading.Lock()
 
 
 def _trusted_persona(persona: dict[str, Any]) -> dict[str, Any]:
