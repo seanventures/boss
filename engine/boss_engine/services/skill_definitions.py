@@ -1096,6 +1096,46 @@ _SYNCING: "contextvars.ContextVar[Optional[dict[Any, Any]]]" = contextvars.Conte
     "boss_skill_sync_reads", default=None)
 
 
+@contextlib.contextmanager
+def granting_once() -> Any:
+    """A seed's grants (skills and MCP servers, by spec and by ability) read what they check once:
+    the roles, each skill's source and runnability, each server, the policy rules; one seal per
+    agent; no exclusion lifted (a seed never grants an excluded one). For a caller that changes
+    no role, skill or server meanwhile. Nested uses share the outer one."""
+    from . import skill_policy
+
+    token = _SYNCING.set({}) if _SYNCING.get() is None else None
+    try:
+        with skill_policy.rules_read_once():
+            yield
+    finally:
+        if token is not None:
+            _SYNCING.reset(token)
+
+
+def granting() -> bool:
+    """Inside `granting_once`."""
+    return _SYNCING.get() is not None
+
+
+def read_once(key: Any, fn: Any) -> Any:
+    """`fn()` once per key inside `granting_once`; every time outside it."""
+    return _read(key, fn)
+
+
+def seal_once(connection: Connection, project_id: str, role: str, actor: str) -> None:
+    """The agent's seal for a grant: once per agent inside `granting_once`."""
+    from .agent_identity import quietly, seal_identity
+
+    memo = _SYNCING.get()
+    key = ("sealed", id(connection), project_id, role)
+    if memo is not None:
+        if memo.get(key):
+            return
+        memo[key] = True
+    quietly(connection, seal_identity, project_id, role, "grant", actor)
+
+
 def _read(key: Any, fn: Any) -> Any:
     memo = _SYNCING.get()
     if memo is None:
@@ -1181,14 +1221,9 @@ def assign_skill_to_role(
     emit_event(connection, project_id, "skill.assigned_to_agent", actor, "role_skill",
                str(row["id"]), {"role_key": role, "skill_id": skill, "source": source})
     # A NEW GRANT IS A NEW VERSION of the agent (agent_identity; once per request when batched).
-    from .agent_identity import quietly, seal_identity
-
     # One seal per agent per sync (the seal is deferred to the batch's end anyway): asking it
     # for every grant cost three statements a grant.
-    if not syncing or _read(("sealed", id(connection), project_id, role), lambda: False) is False:
-        if syncing:
-            _SYNCING.get()[("sealed", id(connection), project_id, role)] = True  # type: ignore[index]
-        quietly(connection, seal_identity, project_id, role, "grant", actor)
+    seal_once(connection, project_id, role, actor)
     # SAY NOW WHAT THE RUN WOULD SAY LATER. A skill that calls an MCP tool runs only for an
     # agent that also holds the server (agents.mcp_reach_gap). The grant is kept — a person
     # may be about to give the server next — but the answer names the missing half.
@@ -1273,12 +1308,8 @@ def sync_role_skills(
     # ONE CATALOGUE BUILD FOR THE WHOLE SYNC (skill_catalogue.one_pass): each grant checked the
     # skill exists and its MCP reach by rebuilding the catalogue, and a grant writes only
     # role_skills, never a skill or a server the catalogue is built from.
-    token = _SYNCING.set({}) if _SYNCING.get() is None else None
-    try:
+    with granting_once():
         _sync_grants(connection, project_id, actor, roles, held, removed, assigned, missing, kept_off)
-    finally:
-        if token is not None:
-            _SYNCING.reset(token)
     return {"assigned": assigned, "assigned_count": len(assigned),
             "unavailable": missing, "unavailable_count": len(missing),
             "kept_off_by_operator": kept_off}

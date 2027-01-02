@@ -264,9 +264,12 @@ def _seed_connected(connection, settings, project_id, *, actor):
     # servers exist. The seed's half of the MCP grant: additive, and a server an operator took
     # off an agent stays off (agents.sync_role_mcp asks seed_exclusions).
     from .services.agents import sync_role_mcp
+    from .services.skill_definitions import granting_once
 
     try:
-        with connection.begin_nested():
+        # Every grant here reads the roles, servers, skills and rules once (no role, server or
+        # skill is made meanwhile): ~0.7 s of Create's blocking seed was per-grant reads.
+        with connection.begin_nested(), granting_once():
             sync_role_mcp(connection, project_id=project_id, actor=actor)
     except Exception:  # noqa: BLE001 — a fresh project must still come up
         _log.warning("role_mcp_sync_failed", exc_info=True)
