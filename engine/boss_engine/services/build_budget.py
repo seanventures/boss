@@ -96,6 +96,12 @@ def reservation_estimate(connection: Any, settings: Any, project_id: str,
 #: but once such a build is resumed or redelivered, only the calls from then on settle: money
 #: spent while no cap counted builds stays "not under cap" (ledger_spend) instead of landing on
 #: today's cap at once. Filtered by `{where}` (over llm_calls `l`).
+#: Whether call `l` was made while its build `cr` was metered (the one rule, CALLS_SQL's and the
+#: batched ledger's, included_spend.ledger_money_windows): `cr.metered_since` is the build's
+#: stamp as a timestamptz.
+CALLS_METERED_SQL = ("l.created_at >= COALESCE(cr.metered_since, "
+                     "CAST('-infinity' AS timestamptz))")
+
 CALLS_SQL = (
     f"SELECT l.code_task_run_id AS r, {LLM_MONEY_SQL} AS money, "
     "       l.created_at >= COALESCE(CAST(cr.finalize_ctx->>'metered_since' AS timestamptz), "

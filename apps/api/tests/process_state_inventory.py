@@ -317,8 +317,6 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/services/production.py:_ORIGIN_CACHE': ('cache', '', 'claim-bound public origin, TTL 60s',
         ''),
-    'engine/boss_engine/services/project_experience/overview.py:_DAY_CACHE': ('cache', '', "closed day's spend per project, TTL 600s",
-        ''),
     'engine/boss_engine/services/repo_access.py:_PROBES': ('cache', '', '(credential, repo) access probe answers, TTL',
         ''),
     'engine/boss_engine/services/repo_creation.py:_ABILITIES': ('cache', '', 'repo creation abilities per credential, TTL 300s',

@@ -790,13 +790,31 @@ def _ci(engine: Any, settings: Any, run_id: str, project_id: str, full: str, bra
     return {**result, "tests_found": tests_found, "test_cmd": test_cmd, "baseline": baseline}
 
 
-def _target_item(connection: Connection, project_id: str) -> Optional[dict[str, Any]]:
-    """deploy_target done, when the project has an active target (staging first); else None."""
-    target = connection.execute(text(
-        "SELECT t.environment, t.app_name, h.name AS host, h.address FROM deployment_targets t "
-        "LEFT JOIN deployment_hosts h ON h.id = t.host_id WHERE t.project_id = :p AND "
-        "t.status = 'active' ORDER BY (lower(t.environment) IN ('staging', 'stage')) DESC "
-        "LIMIT 1"), {"p": project_id}).mappings().first()
+_READ = object()
+
+
+def target_of(targets: list[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """`_target_item`'s pick from rows the caller already read (the Projects summary's active
+    targets, each with `environment`, `host_name`, `host_address`): staging first."""
+    rows = sorted(targets, key=lambda t: str(t.get("environment") or "").lower()
+                  not in ("staging", "stage"))
+    if not rows:
+        return None
+    t = rows[0]
+    return {"environment": t.get("environment"), "host": t.get("host_name"),
+            "address": t.get("host_address")}
+
+
+def _target_item(connection: Connection, project_id: str,
+                 target: Any = _READ) -> Optional[dict[str, Any]]:
+    """deploy_target done, when the project has an active target (staging first); else None.
+    `target` is that target when the caller already read it (target_of), None for none."""
+    if target is _READ:
+        target = connection.execute(text(
+            "SELECT t.environment, t.app_name, h.name AS host, h.address FROM deployment_targets t "
+            "LEFT JOIN deployment_hosts h ON h.id = t.host_id WHERE t.project_id = :p AND "
+            "t.status = 'active' ORDER BY (lower(t.environment) IN ('staging', 'stage')) DESC "
+            "LIMIT 1"), {"p": project_id}).mappings().first()
     if not target:
         return None
     where = target["address"] or target["host"] or "its target"
@@ -1783,7 +1801,8 @@ def _live_models(connection: Connection, project_id: str) -> Optional[tuple[bool
         return None
 
 
-def _checklist_items(connection: Connection, project_id: str, row: Mapping[str, Any]
+def _checklist_items(connection: Connection, project_id: str, row: Mapping[str, Any],
+                     target: Any = _READ
                      ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """The run's checklist as it stands NOW: the stored items with the model, the app's secrets
     and the deploy target read live, and a later step never holding Ready. `view` builds the
@@ -1826,7 +1845,7 @@ def _checklist_items(connection: Connection, project_id: str, row: Mapping[str, 
     # "Use for staging", or Infra) is done here at once.
     dep = by_key.get("deploy_target")
     if dep and dep.get("state") != "done":
-        made = _target_item(connection, project_id)
+        made = _target_item(connection, project_id, target)
         if made:
             dep.update({k: v for k, v in made.items() if k not in ("label", "at")}, action=None)
     # A LATER STEP NEVER HOLDS READY (SETUP-04): a run recorded before LATER_STEPS stored the
@@ -1838,14 +1857,15 @@ def _checklist_items(connection: Connection, project_id: str, row: Mapping[str, 
 
 
 def only_you(connection: Connection, project_id: str,
-             row: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
+             row: Optional[Mapping[str, Any]] = None,
+             target: Any = _READ) -> list[dict[str, Any]]:
     """The checklist items only a person can do — exactly `view(...)["only_you"]`, without the
     rest of the page (its log, backlog, stages and diagram: ~40 statements a project). The
     Projects summary reads this for every card on every console load."""
     row = row if row is not None else latest(connection, project_id)
     if row is None:
         return []
-    items, _by_key = _checklist_items(connection, project_id, row)
+    items, _by_key = _checklist_items(connection, project_id, row, target)
     return [i for i in items if waits_on_you(i)]
 
 

@@ -16,7 +16,7 @@ One query per fact for all projects; nothing here calls out of BOSS.
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -74,11 +74,17 @@ def live_work(connection: Connection, project_ids: Iterable[str]) -> dict[str, d
         " AND c.status IN ('running', 'queued', 'repairing') AND NOT EXISTS (SELECT 1 FROM workflow_runs w "
         " WHERE w.id = c.finalize_ctx->>'workflow_run_id' AND w.status = ANY(:live))) "
         "SELECT lw.project_id, lw.run_id, lw.build_id, lw.waiting, who.role_key, who.open, ro.display_name, "
+        # WHO IS ON IT, BY ITS OWN KEYS: the acts of the run (agent_acts_run), of the run's
+        # builds and of the build (agent_acts_code_task), each an index lookup. It was one
+        # OR over every act of the project with a role (12k rows per live run on the laptop
+        # install: 3.5 s for 41 runs, console perf P0 2027-01-01).
         "ro.spec FROM lw LEFT JOIN LATERAL (SELECT a.role_key, a.ended_at IS NULL AS open "
-        " FROM agent_acts a WHERE a.project_id = lw.project_id AND a.role_key IS NOT NULL AND ("
-        " (lw.run_id IS NOT NULL AND (a.workflow_run_id = lw.run_id OR a.code_task_run_id IN ("
-        "   SELECT c2.id FROM code_task_runs c2 WHERE c2.finalize_ctx->>'workflow_run_id' = lw.run_id)))"
-        " OR (lw.build_id IS NOT NULL AND a.code_task_run_id = lw.build_id)) "
+        " FROM agent_acts a WHERE a.act_id IN ("
+        "   SELECT x.act_id FROM agent_acts x WHERE x.workflow_run_id = lw.run_id "
+        "   UNION ALL SELECT x.act_id FROM agent_acts x WHERE x.code_task_run_id IN ("
+        "     SELECT c2.id FROM code_task_runs c2 WHERE c2.finalize_ctx->>'workflow_run_id' = lw.run_id) "
+        "   UNION ALL SELECT x.act_id FROM agent_acts x WHERE x.code_task_run_id = lw.build_id) "
+        " AND a.project_id = lw.project_id AND a.role_key IS NOT NULL "
         " ORDER BY (a.ended_at IS NULL) DESC, a.started_at DESC LIMIT 1) who ON true "
         "LEFT JOIN roles ro ON ro.project_id = lw.project_id AND ro.role_key = who.role_key"),
         {"ids": ids, "live": list(LIVE_RUN)}).mappings().all()
@@ -133,7 +139,10 @@ def _step_agents(connection: Connection, run_ids: list[str]) -> dict[str, str]:
     return out
 
 
-def extras(connection: Connection, project_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+def extras(connection: Connection, project_ids: Iterable[str], *,
+           live: Optional[Mapping[str, Mapping[str, Any]]] = None) -> dict[str, dict[str, Any]]:
+    """Screen 02's card facts for every card, batched. `live` is live_work for (at least) these
+    ids when the caller already read it (the summary did: one read, not two)."""
     ids = list(dict.fromkeys(str(p) for p in project_ids))
     if not ids:
         return {}
@@ -163,7 +172,8 @@ def extras(connection: Connection, project_ids: Iterable[str]) -> dict[str, dict
         "SELECT project_id, count(DISTINCT finalize_ctx->'merge'->>'sha') FROM code_task_runs "
         "WHERE project_id = ANY(:ids) AND COALESCE(finalize_ctx->'merge'->>'sha', '') <> '' "
         "GROUP BY project_id"), p).all()}
-    moving = live_work(connection, ids)
+    moving = ({pid: live.get(pid) or {"count": 0, "queued": 0, "agents": []} for pid in ids}
+              if live is not None else live_work(connection, ids))
     building = {pid: int(v["count"]) for pid, v in moving.items()}
     graph = {str(r[0]): int(r[1] or 0) for r in connection.execute(text(
         "SELECT project_id, sum(nodes) FROM kg_repo_index WHERE project_id = ANY(:ids) "

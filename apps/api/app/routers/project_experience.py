@@ -105,17 +105,21 @@ def projects_summary(request: Request, include_archived: bool = False) -> dict[s
     rows = [r for r in visible if str(r.get("project_type") or "app") not in INTERNAL_PROJECT_TYPES]
     internal_rows = [r for r in visible if str(r.get("project_type") or "app") in INTERNAL_PROJECT_TYPES]
     with begin(_engine) as connection:
+        from boss_engine.services.project_experience.cards import live_work
+
+        # What moves now, read ONCE for the cards and their extras (it was read twice).
+        live = live_work(connection, [str(r["id"]) for r in rows])
         # The install's untouched bootstrap project is not "a project" (00a-02/13/34): the
         # rail, Projects and first run never list it.
-        items = [i for i in overview.summary(connection, [str(r["id"]) for r in rows])
+        items = [i for i in overview.summary(connection, [str(r["id"]) for r in rows], live=live)
                  if not i.get("placeholder")]
-        internal_items = [{**i, "internal": True, "project_type": str(r.get("project_type") or "")}
-                          for r in internal_rows
-                          for i in overview.summary(connection, [str(r["id"])])]
+        internal_type = {str(r["id"]): str(r.get("project_type") or "") for r in internal_rows}
+        internal_items = [{**i, "internal": True, "project_type": internal_type[i["id"]]}
+                          for i in overview.summary(connection, list(internal_type))]
         # Screen 02's card facts (ring, status lines, crew, caps): cards.extras, batched.
         from boss_engine.services.project_experience import cards
 
-        more = cards.extras(connection, [i["id"] for i in items])
+        more = cards.extras(connection, [i["id"] for i in items], live=live)
     for item in items:
         item.update(more.get(item["id"], {}))
     caps = [i["week_cap_usd"] for i in items if i.get("week_cap_usd") and not i.get("archived")]

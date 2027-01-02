@@ -544,6 +544,10 @@ P1:
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
+    # GET /v1/projects/summary (every console page): a fixed statement count (a fresh project
+    # adds none), under 200 ms on a seeded dataset, and the batched week of money equal to
+    # ledger_spend window by window
+    - apps/api/tests/test_the_projects_summary_is_a_fixed_cost.py
     # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
     - apps/api/tests/test_a_pasted_claude_token_connects_the_model.py
     # The build conversation over HTTP: a question answered through the one agent turn, guidance
