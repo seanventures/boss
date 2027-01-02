@@ -114,6 +114,18 @@ services:
       # processes; the API says at start when the install does not fit.
       - -c
       - max_connections=${BOSS_PG_MAX_CONNECTIONS:-200}
+      # MEMORY (perf/postgres-sizing): from the db cap's profile (host_sizing.postgres_settings:
+      # shared_buffers a quarter of the cap, effective_cache_size three quarters, work_mem what
+      # is left over max_connections), written to .env by scripts/install/host_mem_limits.sh on
+      # every install, upgrade and start. Unset: Postgres's own defaults (128MB buffers).
+      - -c
+      - shared_buffers=${BOSS_PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - effective_cache_size=${BOSS_PG_EFFECTIVE_CACHE_SIZE:-4GB}
+      - -c
+      - work_mem=${BOSS_PG_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${BOSS_PG_MAINTENANCE_WORK_MEM:-64MB}
     # Parallel hash joins use /dev/shm; Docker's 64 MB default refused the knowledge graph's
     # schema counts ("could not resize shared memory segment … No space left on device").
     shm_size: 512m

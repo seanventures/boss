@@ -163,11 +163,13 @@ def test_a_whole_legacy_set_moves_the_api_too(tmp_path: Path) -> None:
 
 
 def test_a_legacy_install_at_the_same_size_is_only_recorded(tmp_path: Path) -> None:
-    text = SECRETS + "".join(f"{k}={v}\n" for k, v in _want(8192).items())
+    # Postgres's settings (perf/postgres-sizing) are BOSS's lines too: a whole legacy set.
+    pg = dict(line.split("=", 1) for line in host_sizing.plan(8192).postgres_lines())
+    text = SECRETS + "".join(f"{k}={v}\n" for k, v in {**_want(8192), **pg}.items())
     env_file = _install(tmp_path, text)
     said = _start(tmp_path, 8192)
     assert env_file.read_text() == text and "Docker now has" not in said
-    assert _last(tmp_path / ".env.mem-auto") == _want(8192)
+    assert _last(tmp_path / ".env.mem-auto") == {**_want(8192), **pg}
 
 
 def test_the_old_35_percent_worker_is_kept_as_the_operators(tmp_path: Path) -> None:

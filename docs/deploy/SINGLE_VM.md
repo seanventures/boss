@@ -44,6 +44,7 @@ profiles the API's share grows with the machine.
 | grafana | 384 MB | 384 MB | 384 MB |
 | api (and the builds it runs) | 1485 MB | 4762 MB | 8756 MB |
 | headroom (kernel, Docker, page cache) | 819 MB | 1638 MB | 3276 MB |
+| Postgres shared_buffers / work_mem / max_connections | 512MB / 4MB / 200 | 640MB / 8MB / 200 | 1536MB / 8MB / 300 |
 | **can build with agents?** | run packs and apps only | yes | yes |
 <!-- sizing:end -->
 

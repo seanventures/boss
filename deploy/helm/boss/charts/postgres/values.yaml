@@ -15,6 +15,12 @@ auth:
   existingSecret: "boss-credentials"
   passwordKey: "BOSS_DB_PASSWORD"
 maxConnections: 200
+# Postgres's memory, from its cap (host_sizing.postgres_settings, perf/postgres-sizing): the 16 GB
+# profile's here, beside its 2560Mi limit; values-size-*.yaml set each profile's.
+sharedBuffers: 640MB
+effectiveCacheSize: 1920MB
+workMem: 8MB
+maintenanceWorkMem: 160MB
 tempFileLimit: 5GB
 idleInTransactionSessionTimeout: 15min
 persistence:

@@ -186,6 +186,9 @@ P0:
     - engine/tests/test_host_memory_is_sized_for_every_container.py
     # ...and the caps BOSS wrote follow Docker's memory when it changes; hand-set caps stay
     - engine/tests/test_memory_caps_follow_docker.py
+    # Postgres's memory (shared_buffers, effective_cache_size, work_mem, maintenance_work_mem,
+    # max_connections) follows the db cap per profile, in compose and Helm (perf/postgres-sizing)
+    - engine/tests/test_postgres_is_sized_from_its_cap.py
     - engine/tests/test_leftovers_are_cleaned_never_a_live_one.py
     # The Phase 0 soak gate's own judge (tests/soak/soak.py): an OOM kill, an API worker
     # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
