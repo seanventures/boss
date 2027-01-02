@@ -138,7 +138,7 @@ export function ProjectsNav({ items, active, activeProjectId, onGo, open, onTogg
             );
           })}
           {open && loading ? (
-            <span className="bx-nav-skeleton" data-testid="nav-projects-loading" aria-label="Loading projects">
+            <span className="bx-nav-skeleton" data-testid="nav-projects-loading" aria-label="Loading projects" data-skeleton>
               <i /><i /><i />
             </span>
           ) : null}

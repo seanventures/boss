@@ -1507,6 +1507,8 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const kick = useRef<(ask?: "fresh" | "own" | null) => void>(() => {});
+  //: The last answer drawn, as JSON, so an identical poll is not drawn again.
+  const lastAnswer = useRef<string | null>(null);
   const every = opts.everyMs ?? 20_000;
 
   // A URL with a kept answer draws it before the browser paints (a page load: the rail's
@@ -1526,6 +1528,7 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
     }
     if (!url) { setData(null); setState("missing"); return undefined; }
     let stopped = false;
+    lastAnswer.current = null;   // a new URL draws its first answer, whatever the last one was
     let timer: ReturnType<typeof setTimeout> | null = null;
     let gen = 0;
     setState((cur) => (cur === "ready" ? cur : "loading"));
@@ -1541,8 +1544,15 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
           if (stopped || mine !== gen) return;
           if (r.ok) {
             if (!r.parsed) throw new Error("BOSS answered with something that is not JSON.");
-            const parsed = parser.current(r.body);
-            setData(parsed); setState("ready"); setError(null);
+            // AN UNCHANGED ANSWER CHANGES NOTHING ON SCREEN (console-no-jank): a poll that reads
+            // the same JSON again keeps the data it already drew, so lists do not re-render,
+            // re-sort or remount every cadence. Only a different answer is parsed and set.
+            const sig = answerSignature(r.body);
+            if (sig === null || sig !== lastAnswer.current) {
+              lastAnswer.current = sig;
+              setData(parser.current(r.body));
+            }
+            setState("ready"); setError(null);
           } else if (isMissingStatus(r.status)) {
             setState("missing"); setError(null); wait = 5 * 60_000;
           } else {
@@ -1589,6 +1599,11 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
   // Retry: its own request, sent at the press — never one already in flight before it.
   const refresh = useCallback(() => kick.current("own"), []);
   return { data, state, error, demo: demoMode && Boolean(opts.demo), refresh };
+}
+
+/** An answer's identity for "did it change?": its JSON, or null (always redraw) when it has none. */
+export function answerSignature(body: unknown): string | null {
+  try { return JSON.stringify(body) ?? null; } catch { return null; }
 }
 
 /** A kept answer for `url`, parsed; null when there is none or it no longer parses. */

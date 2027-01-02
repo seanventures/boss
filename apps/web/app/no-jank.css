@@ -1,0 +1,19 @@
+/* ── A STEADY CONSOLE (console-no-jank) ─────────────────────────────────────────────────────────
+   The operator watched recordings of the console and saw screens that only said "loading" and
+   content that shook as panels arrived. One rule for every loading placeholder, kept here:
+
+   A LOADING STATE SHORTER THAN ~200 MS IS NEVER SEEN. A skeleton that appears and is replaced a
+   frame later is a flash, not information. Every shared loading placeholder carries
+   `data-skeleton`; it holds its room from the first frame (visibility, never display, so nothing
+   under it moves) but only becomes VISIBLE after 200 ms. A fast answer replaces an invisible
+   box; a slow one shows the skeleton once, then the content.
+
+   tests/every-skeleton-holds-its-room.test.tsx enforces it. */
+
+[data-skeleton] {
+  animation: boss-skeleton-reveal 0s linear 200ms both;
+}
+@keyframes boss-skeleton-reveal {
+  from { visibility: hidden; }
+  to   { visibility: visible; }
+}
