@@ -1367,9 +1367,9 @@ BOSS_BIN_DIR="${BOSS_BIN_DIR:-$_saved_bin_dir}"
 # when given once, so a later `boss update` does not fall back to the default.
 _saved_preview_port=""
 [ ! -f "$ENV_FILE" ] || _saved_preview_port="$(grep -E '^BOSS_PREVIEW_PORT=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-# API worker processes (apps/api/serve.py): `auto` is the host's cores. The API serves with ONE until
-# every piece of state it keeps in memory has moved to the database (BOSSAPP-1640); an operator's
-# own value survives a reinstall.
+# API worker processes (apps/api/serve.py): `auto` is the host profile's count (2 on 8 GB, 4 on 16 GB,
+# 8 on 32 GB: engine/boss_engine/services/host_sizing.py), held to the cores, the database
+# connection budget and a container memory limit; an operator's own value survives a reinstall.
 _saved_api_workers=""
 [ ! -f "$ENV_FILE" ] || _saved_api_workers="$(grep -E '^BOSS_API_WORKERS=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- || true)"
 BOSS_API_WORKERS="${BOSS_API_WORKERS:-${_saved_api_workers:-auto}}"

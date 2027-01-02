@@ -603,6 +603,10 @@ P1:
     # PRD iteration over HTTP: the thread, Request changes -> redraft, versions, the diff,
     # approve-pins-version, and a turn run by a second instance read back by the first
     - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
+    # BOSS_API_WORKERS is served (perf audit 2027-01-01: `auto` ran ONE process on 8 GB): the
+    # host profile's count, and a real serve.py answering from that many worker processes
+    - apps/api/tests/test_the_api_serves_several_workers.py
+    - apps/api/tests/test_api_workers_and_shared_limits.py
   web:
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx

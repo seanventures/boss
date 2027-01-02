@@ -108,7 +108,7 @@ def _option(argv: list[str], name: str) -> str | None:
 #: May the API run more than one worker process? Yes, now that every piece of state it kept in
 #: memory as a source of truth is in the database (BOSSAPP-1640/1642; the inventory and its
 #: guard: apps/api/tests/test_the_api_keeps_no_truth_in_memory.py, which fails if this is True
-#: while any `truth` entry is left). BOSS_API_WORKERS (default `auto`: the available cores) is
+#: while any `truth` entry is left). BOSS_API_WORKERS (default `auto`: the host profile's count) is
 #: served, held to what the database connection budget fits (db_sizing, BOSSAPP-1644).
 MULTI_WORKER_READY = True
 WORKERS_TICKET = "BOSSAPP-1640"
@@ -133,64 +133,54 @@ def available_cores() -> int:
     return max(1, cores)
 
 
-#: The memory one API worker process may use at its busiest (measured ~640 MB RSS idle, more
-#: under load): `auto` never starts more workers than this much memory per worker allows.
-WORKER_MEMORY_BYTES = 2 * 1024 ** 3
+#: The memory one API worker process holds (measured on the 8 GB laptop install, 2027-01-01:
+#: 744 MB RSS for the one process that also ran every background loop; builds run in the
+#: build-runner service, not in these processes). Under a container memory limit `auto` never
+#: starts more workers than the limit holds at this much each, and never more than the memory
+#: available at start holds.
+WORKER_MEMORY_BYTES = 768 * 1024 ** 2
 
 
-#: With no container limit the API shares the host (a laptop's Docker VM) with Postgres, the
-#: builds it runs in its own container, test databases and the rest of the stack. `auto` sizes
-#: its workers on the host's memory less this much (BOSS_API_MEMORY_RESERVE_MB), and never on
-#: more than is available when it starts. WS1 memory, 2026-12-28: on the laptop's 7.6 GB VM
-#: (swap exhausted) two workers at ~600 MB each were sized on a start-time MemAvailable, while
-#: Postgres held 1.3 GB and one build's tree another 1-2 GB.
-HOST_RESERVE_BYTES = 4 * 1024 ** 3
+def _host_sizing():
+    """engine/boss_engine/services/host_sizing.py: the #644 host profiles (8, 16, 32 GB), the
+    one plan every container's size comes from."""
+    from boss_engine.services import host_sizing
+
+    return host_sizing
 
 
-def host_share(available: int, total: int | None, environ) -> tuple[int, str]:
-    """(bytes `auto` may size workers on, why) on a host without a container limit."""
-    try:
-        reserve = int(str(environ.get("BOSS_API_MEMORY_RESERVE_MB", "")).strip()) * 1024 ** 2
-    except ValueError:
-        reserve = HOST_RESERVE_BYTES
-    reserve = max(0, reserve)
-    if total is None or total - reserve >= available:
-        return available, f"the host's available memory ({available // 1024 ** 2} MB)"
-    share = max(0, total - reserve)
-    return share, (f"the host's memory less {reserve // 1024 ** 2} MB kept for Postgres and "
-                   f"builds ({share // 1024 ** 2} MB)")
-
-
-def memory_for_workers() -> tuple[int | None, str]:
-    """(bytes the API may use for its worker processes, where that number came from): the
-    container's cgroup memory limit when one is set (v2 memory.max, v1 limit_in_bytes), else the
-    host's share (host_share: MemAvailable, at most MemTotal less HOST_RESERVE_BYTES), else its
-    physical memory; (None, ...)
-    when none can be read (then memory caps nothing)."""
-    import os
-
+def container_memory_limit() -> int | None:
+    """This container's cgroup memory limit in bytes (v2 memory.max, v1 limit_in_bytes); None
+    when there is none."""
     for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
         try:
             raw = open(path, encoding="ascii").read().strip()
         except OSError:
             continue
-        if raw and raw != "max" and int(raw) < (1 << 60):
-            return int(raw), f"the container's memory limit ({int(raw) // 1024 ** 2} MB)"
+        if raw and raw != "max" and raw.isdigit() and int(raw) < (1 << 60):
+            return int(raw)
+    return None
+
+
+def host_memory() -> tuple[int | None, int | None]:
+    """(MemTotal, MemAvailable) in bytes: inside a container, the Docker engine's memory (the
+    number the host profiles are chosen by). (None, None) when unreadable."""
+    import os
+
+    info: dict[str, int] = {}
     try:
-        info = {}
         for line in open("/proc/meminfo", encoding="ascii"):
             name, _, rest = line.partition(":")
             if name in ("MemTotal", "MemAvailable"):
                 info[name] = int(rest.split()[0]) * 1024
-        if "MemAvailable" in info:
-            return host_share(info["MemAvailable"], info.get("MemTotal"), os.environ)
     except (OSError, ValueError, IndexError):
         pass
-    try:
-        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        return int(total), f"the host's memory ({int(total) // 1024 ** 2} MB)"
-    except (ValueError, OSError, AttributeError):
-        return None, "no memory figure"
+    if "MemTotal" not in info:
+        try:
+            info["MemTotal"] = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+        except (ValueError, OSError, AttributeError):
+            pass
+    return info.get("MemTotal"), info.get("MemAvailable")
 
 
 def workers_by_memory(memory: int | None) -> int | None:
@@ -198,6 +188,30 @@ def workers_by_memory(memory: int | None) -> int | None:
     if memory is None:
         return None
     return max(1, int(memory // WORKER_MEMORY_BYTES))
+
+
+def memory_caps(*, total: int | None, available: int | None,
+                limit: int | None) -> list[tuple[int, str]]:
+    """Each memory reason `auto` holds the count to, as (workers, why):
+
+    * the host profile (host_sizing.api_workers: 2 on 8 GB, 4 on 16 GB, 8 on 32 GB), chosen by
+      the Docker engine's memory, the same profile every container's cap comes from (#644);
+    * a container memory limit, at WORKER_MEMORY_BYTES each;
+    * the memory available at start, at WORKER_MEMORY_BYTES each (a host already short)."""
+    caps: list[tuple[int, str]] = []
+    sizing = _host_sizing()
+    if total:
+        mb = total / 1024 ** 2
+        caps.append((sizing.api_workers(mb),
+                     f"the {sizing.profile_for(mb)} GB host profile ({int(mb)} MB)"))
+    per = WORKER_MEMORY_BYTES // 1024 ** 2
+    if limit is not None:
+        caps.append((workers_by_memory(limit) or 1,
+                     f"the container's memory limit ({limit // 1024 ** 2} MB) at {per} MB each"))
+    if available is not None:
+        caps.append((workers_by_memory(available) or 1,
+                     f"the memory available now ({available // 1024 ** 2} MB) at {per} MB each"))
+    return caps
 
 
 def resolve_workers(value: str | None, *, cores: int | None = None,
@@ -255,11 +269,12 @@ def with_workers(argv: list[str], configured: str | None) -> list[str]:
     return [*out, "--workers", str(served)]
 
 
-def capped_workers(served: int, *, auto: bool, memory: int | None = None,
-                   memory_from: str | None = None) -> int:
-    """`served` held to what the database connection budget fits and, for `auto`, to what the
-    memory holds (an explicit number is the operator's word on memory). One line says each reason
-    that lowered it, and the count it serves."""
+def capped_workers(served: int, *, auto: bool,
+                   caps: list[tuple[int, str]] | None = None) -> int:
+    """`served` held to what the database connection budget fits and, for `auto`, to the memory
+    reasons (memory_caps: the host profile, a container limit, the memory available now; an
+    explicit number is the operator's word on memory). One line says each reason that lowered
+    it, and the count it serves."""
     import os
 
     from boss_engine import db_sizing
@@ -271,13 +286,13 @@ def capped_workers(served: int, *, auto: bool, memory: int | None = None,
                        f"{db_sizing.budget(os.environ, served)}) fits {fit}")
         served = fit
     if auto:
-        if memory is None and memory_from is None:
-            memory, memory_from = memory_for_workers()
-        by_memory = workers_by_memory(memory)
-        if by_memory is not None and by_memory < served:
-            reasons.append(f"{memory_from} holds {by_memory} at "
-                           f"{WORKER_MEMORY_BYTES // 1024 ** 3} GB each")
-            served = by_memory
+        if caps is None:
+            total, available = host_memory()
+            caps = memory_caps(total=total, available=available, limit=container_memory_limit())
+        for count, why in caps:
+            if count < served:
+                reasons.append(f"{why} holds {count}")
+                served = count
     if reasons:
         print(f"[serve] serving with {served} worker(s): " + "; ".join(reasons), flush=True)
     return served
