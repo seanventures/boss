@@ -15,6 +15,8 @@ BOSS is a self-hosted control plane for AI software work. An agent can plan, spe
 
 A technical founder who will run BOSS on a server they administer. You should be comfortable with one Linux machine, Docker, a GitHub repository you are allowed to change, and a diff. The people you invite share that install. It is not a hosted service.
 
+Students installing BOSS on their own laptop for a class or competition: start with the [student starter kit](docs/students/STARTER-KIT.md) (printable [one-pager](docs/students/QUICKSTART.md)).
+
 Credentials stay on the machine. A call to a hosted model sends that provider the authentication and the task data the call needs. A local model can keep inference on the machine.
 
 ## The shortest path
@@ -56,7 +58,7 @@ Memory, measured as what Docker is given (Docker Desktop: Settings › Resources
 | **Run packs** | 8 GB minimum | The console, packs and apps (previews, deploys). Builds with agents do not fit: a build that outgrows the API's share is stopped instead of slowing the machine down, and install and the System Doctor say so. |
 | **Build with agents** | 10 GB minimum, 16 GB recommended | Everything above, plus building and changing apps with agents (one build and its tests beside the control plane at 10 GB; several at once from 16 GB). |
 
-The installer sizes every container's memory cap from what Docker has (8, 16 and 32 GB profiles), so the caps add up to the machine with headroom. A cap you set in `.env` is kept. See [Sizing](scripts/install/README.md#sizing).
+The installer sizes every container's memory cap from what Docker has (8, 16 and 32 GB profiles), so the caps add up to the machine with headroom. A cap you set in `.env` is kept, and so is every cap the installer wrote: set Docker's memory **before** you install. If you raise it later, delete the `BOSS_*_MEM_LIMIT=` lines from `.env` and run `boss update`. Docker Desktop gives Docker part of the machine's memory, not all of it: on a Mac raise it in Settings › Resources; on Windows (WSL 2) see [Windows](docs/community/WINDOWS.md). See [Sizing](scripts/install/README.md#sizing).
 
 Disk: a first install needs about 21 GB free, and the installer checks this before it starts. A running install uses about 20–30 GB and cleans up after itself; `boss doctor` shows where the space goes. See [the disk budget](docs/operations/DISK_BUDGET.md).
 

@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PAGES = ["README.md", "docs/community/QUICKSTART.md", "docs/community/README.md",
          "scripts/install/README.md", "docs/community/WINDOWS.md", "docs/community/COLIMA.md",
-         "docs/community/hostname.md"]
+         "docs/community/hostname.md", "docs/students/STARTER-KIT.md", "docs/students/QUICKSTART.md"]
 TAG = r"(v\d+\.\d+(?:\.\d+)?(?:-rc[\d.]*\d)?)"
 PINS = [rf"releases/tag/{TAG}", rf"--branch {TAG}", rf"--ref {TAG}", rf"blob/{TAG}/",
         rf"badge/release-(v[\w.-]+?)-[0-9a-f]{{6}}", rf"\bInstall \[?{TAG}", rf"\bPin {TAG}",

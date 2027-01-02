@@ -19773,6 +19773,42 @@ CREATE TABLE IF NOT EXISTS meeting_person_turns (
 CREATE INDEX IF NOT EXISTS idx_meeting_person_turns_pending
   ON meeting_person_turns(run_id) WHERE status <> 'answered';
 
+-- ── THE BUILD CONVERSATION (stream build-chat) ──────────────────────────────────────────────────
+-- One thread per code-task run that people and the building agent both write to
+-- (engine/boss_engine/services/build_conversation.py). A person asks a `question` or gives
+-- `guidance`; the agent answers with an `agent_reply` whose `intent` says which: `answer` (to a
+-- question), `will_apply` ("I'll apply this at <stage>: <how>") or `applied` ("Applied: <what
+-- changed>"). A reply is `thinking` until its answer lands; `turn_id` is the agent turn
+-- (agent_chat_turns) producing it, so any API instance can finish a reply another one started.
+CREATE TABLE IF NOT EXISTS build_conversation_messages (
+  id BIGSERIAL PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL REFERENCES code_task_runs(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  intent TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL,
+  author_kind TEXT NOT NULL DEFAULT 'human',
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'done',
+  reply_to BIGINT REFERENCES build_conversation_messages(id) ON DELETE CASCADE,
+  stage TEXT,
+  turn_id TEXT,
+  via TEXT NOT NULL DEFAULT 'build_chat',
+  refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+  meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (kind IN ('question', 'guidance', 'agent_reply')),
+  CHECK (intent IN ('', 'answer', 'will_apply', 'applied')),
+  CHECK (author_kind IN ('human', 'agent')),
+  CHECK (status IN ('thinking', 'done', 'failed'))
+);
+CREATE INDEX IF NOT EXISTS idx_build_conversation_run
+  ON build_conversation_messages(run_id, id);
+-- One reply of each intent per message: two instances finishing the same reply write it once.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_build_conversation_one_reply
+  ON build_conversation_messages(reply_to, intent) WHERE kind = 'agent_reply';
+
 -- Pack ops objects (p5-vigil-companion, docs/packs/OPS.md): what a Solution Pack's `ops` section
 -- loaded on install: components by generic archetype, metrics, SLOs, dashboards (with the
 -- Grafana JSON BOSS rendered), alert rules (with the rendered Prometheus rule), runbooks and Vigil

@@ -803,6 +803,13 @@ class ScriptedChatAdapter:
                     {"model": MODEL, "input_tokens": len(prompt) // 4,
                      "output_tokens": len(text) // 4, "prompt_tokens": len(prompt) // 4,
                      "completion_tokens": len(text) // 4, "cost_usd_micros": 0})
+        if "SUBJECT OF THIS TURN: code task" in (prompt or "") and "- now: " in (prompt or ""):
+            # THE BUILD CONVERSATION (build_conversation.py): a question to a running build,
+            # answered from its live record the way a model would — the stage, a changed file.
+            text = build_chat_reply(prompt)
+            return (f"scripted-{uuid.uuid4().hex[:12]}", text,
+                    {"model": MODEL, "input_tokens": len(prompt) // 4,
+                     "output_tokens": len(text) // 4, "cost_usd_micros": 0})
         first_line = next((ln.strip() for ln in (prompt or "").splitlines() if ln.strip()), "")
         body = (
             "## Implementation summary\n"
@@ -823,6 +830,25 @@ class ScriptedChatAdapter:
             prompt = str(last.get("content") if isinstance(last, dict) else last or "")
         _ref, text, usage = self.create_text_response(prompt)
         return {"role": "assistant", "content": text}, usage
+
+
+def build_chat_reply(prompt: str) -> str:
+    """The scripted building agent's answer to a question about its running build: what it is
+    doing now and a file it changed, quoted from the record in the prompt, as a model would."""
+    fact = {}
+    for line in (prompt or "").splitlines():
+        if line.startswith("- ") and ": " in line:
+            key, _, value = line[2:].partition(": ")
+            fact.setdefault(key.strip(), value.strip())
+    now = fact.get("now") or "working on it"
+    files = fact.get("changed files") or "none yet"
+    first = files.split(",")[0].strip() if files != "none yet" else ""
+    if "guidance" in (prompt or "").lower() and "how you will apply it" in (prompt or ""):
+        return (f"I'll add it to my instructions for that pass and change "
+                f"{first or 'the files it names'} to follow it, keeping the tests green.")
+    return (f"Right now I'm {now}. "
+            + (f"So far I have changed {files}; {first} is where the main logic lives."
+               if first else "I have not changed any file yet."))
 
 
 def build(settings: Any) -> ScriptedEngine:

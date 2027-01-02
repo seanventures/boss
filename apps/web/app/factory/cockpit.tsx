@@ -57,6 +57,7 @@ import { LogsDrawer, type LogTab } from "./logs-drawer";
 import { Outputs, defaultOpen, type OutputKey } from "./outputs";
 import { StationLine, bayWord } from "./station-line";
 import { NowBand } from "./now-band";
+import { BuildChat } from "./build-chat";
 import { useToolLog } from "./tool-log";
 import { Story, bayLabel } from "./story";
 import { plural } from "../../lib/factory-floor";
@@ -606,6 +607,8 @@ function CockpitView({ c, projectId, runId, actor, onClose, onOpenBuild, refresh
         onChangeRequested={(note) => { setReviewChange(note); setChangeIt(true); }} /> : null}
 
       <BuildExplained projectId={projectId} runId={c.run.id} status={c.run.status} />
+      {/* THE BUILD CONVERSATION: ask the builder, or guide it, while it builds (build-chat.tsx). */}
+      <BuildChat key={c.run.id} projectId={projectId} runId={c.run.id} actor={actor} live={c.live} />
 
       <div className="fx-body">
         <Story log={log} projectId={projectId} runId={c.run.id} viewer={actor} rows={c.story} stations={c.stations} now={c.now}

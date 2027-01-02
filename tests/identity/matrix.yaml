@@ -3,7 +3,11 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
+<<<<<<< HEAD
 # 2754 operations.
+=======
+# 2753 operations.
+>>>>>>> origin/main
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -557,6 +561,8 @@
 "POST /v1/code-tasks/{run_id}/cancel": ["permit code_task:cancel @ code_task(path=run_id)", "OAP"]
 "GET /v1/code-tasks/{run_id}/chain": ["permit code_task:read @ code_task(path=run_id)", "OAPVU"]
 "GET /v1/code-tasks/{run_id}/cockpit": ["permit code_task:read @ code_task(path=run_id)", "OAPVU"]
+"GET /v1/code-tasks/{run_id}/conversation": ["permit code_task:read @ code_task(path=run_id)", "OAPVU"]
+"POST /v1/code-tasks/{run_id}/conversation": ["permit code_task:steer @ code_task(path=run_id)", "OAP"]
 "POST /v1/code-tasks/{run_id}/deploy": ["permit deployment:create @ code_task(path=run_id)", "OAP"]
 "GET /v1/code-tasks/{run_id}/deployments": ["permit deployment:read @ code_task(path=run_id)", "OAPVU"]
 "GET /v1/code-tasks/{run_id}/feedback": ["permit code_task:read @ code_task(path=run_id)", "OAPVU"]
