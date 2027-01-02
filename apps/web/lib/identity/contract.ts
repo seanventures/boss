@@ -72,6 +72,8 @@ export interface MePermissionsResponse {
   permissions: string[];
   step_up_fresh_until: string | null;
   catalogue_fingerprint: string;
+  /** The same for a routine step-up permission (isRoutineStepUp): the org's longer window. */
+  routine_step_up_fresh_until?: string | null;
 }
 
 export const ME_PATH = "/v1/identity/me";
@@ -94,7 +96,21 @@ export interface PermissionSnapshot {
   scope: CanScope;
   permissions: ReadonlySet<Permission>;
   stepUpFreshUntil: number | null;
+  /** When a routine step-up permission's second factor stops being fresh (absent: the short one). */
+  routineStepUpFreshUntil?: number | null;
   epoch: number;
+}
+
+/**
+ * STEP-UP ONCE PER SESSION WINDOW: the step-up permissions of ordinary work (merge, approve, let
+ * your own agents act for you, edit a project, a workflow or an agent) honour a second factor for
+ * the org's longer `step_up_routine_minutes`. The API's rule (identity/authz.py ROUTINE_STEP_UP),
+ * mirrored for the "You'll confirm it's you first" hint only; the API decides.
+ */
+export function isRoutineStepUp(permission: Permission): boolean {
+  const meta = PERMISSION_META[permission];
+  return meta.stepUp && !meta.critical
+    && (meta.category !== "Identity and access" || permission === "delegation:grant");
 }
 
 export function snapshotFrom(response: MePermissionsResponse): PermissionSnapshot {
@@ -107,6 +123,7 @@ export function snapshotFrom(response: MePermissionsResponse): PermissionSnapsho
     // dropped: unknown means "cannot", never "can".
     permissions: new Set(response.permissions.filter(isPermission)),
     stepUpFreshUntil: response.step_up_fresh_until ? Date.parse(response.step_up_fresh_until) : null,
+    routineStepUpFreshUntil: response.routine_step_up_fresh_until ? Date.parse(response.routine_step_up_fresh_until) : null,
     epoch: response.epoch,
   };
 }
@@ -133,7 +150,10 @@ export function can(
   if (!snapshot.permissions.has(permission)) {
     return { allowed: false, reason: `Needs “${permissionName(permission)}”`, needsStepUp: false };
   }
-  const fresh = snapshot.stepUpFreshUntil !== null && snapshot.stepUpFreshUntil > now;
+  const until = isRoutineStepUp(permission)
+    ? Math.max(snapshot.stepUpFreshUntil ?? 0, snapshot.routineStepUpFreshUntil ?? 0) || null
+    : snapshot.stepUpFreshUntil;
+  const fresh = until !== null && until > now;
   const needsStepUp = meta.stepUp && !fresh;
   return { allowed: true, reason: needsStepUp ? "You'll confirm it's you first" : "", needsStepUp };
 }

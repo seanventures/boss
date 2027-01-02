@@ -32,7 +32,7 @@ function pyFields(model: string): string[] {
 function tsFields(iface: string): string[] {
   const start = CONTRACT_TS.indexOf(`export interface ${iface} {`);
   const body = CONTRACT_TS.slice(start, CONTRACT_TS.indexOf("\n}", start));
-  return [...body.matchAll(/^  ([a-z_]+): /gm)].map((m) => m[1]).sort();
+  return [...body.matchAll(/^  ([a-z_]+)\??: /gm)].map((m) => m[1]).sort();
 }
 
 describe("the generated permission union", () => {

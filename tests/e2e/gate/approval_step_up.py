@@ -7,7 +7,9 @@ authz ENFORCED as an install runs, a person who claimed the install with a setup
 with password + TOTP, a published workflow `prd` (Approval gate) -> `ship` (Approval gate), and:
 
   1. the person starts the run; one worker tick parks it at `prd` with a decision;
-  2. their second factor goes stale (the session's mfa_at is aged, as the identity suites do);
+  2. their second factor goes stale (the session's mfa_at is aged past the routine step-up
+     window, 12 h by default, as the identity suites do; a routine approval is asked for a fresh
+     factor once per session window, not every 10 minutes);
   3. Approve -> 401 {"error": "step_up_required"} and the decision is still pending;
   4. step-up with a TOTP code -> 200;
   5. the SAME approval is sent again -> 200, the decision is approved;
@@ -239,7 +241,7 @@ def main() -> int:
 
     # ---- the second factor goes stale; Approve asks for step-up --------------------------------------
     with engine.begin() as db:
-        db.execute(text("UPDATE identity_sessions SET mfa_at = now() - interval '11 minutes' "
+        db.execute(text("UPDATE identity_sessions SET mfa_at = now() - interval '13 hours' "
                         "WHERE token_hash = :h"), {"h": session_hash(me)})
     approval = {"actor": "ceo", "note": "PRD approved in the e2e gate"}
     first = me.post(f"/v1/decisions/{decision}/approve", headers=csrf(me), json=approval)

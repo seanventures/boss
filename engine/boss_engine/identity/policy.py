@@ -20,6 +20,12 @@ class IdentityPolicy:
     session_idle_minutes: int = 12 * 60
     session_absolute_hours: int = 7 * 24
     step_up_minutes: int = 10
+    # STEP-UP ONCE PER SESSION WINDOW (authz.ROUTINE_STEP_UP): a routine step-up permission
+    # (merge, approve, let your own agents act for you, edit a project or workflow) honours a
+    # second factor given within this many minutes; critical and identity-administration
+    # permissions keep `step_up_minutes`. Default: the session's idle window, so a person working
+    # steadily is asked once per sitting, not every ten minutes. Never below step_up_minutes.
+    step_up_routine_minutes: int = 12 * 60
     password_min_length: int = 12
     hibp_check: bool = False
     # email sign-in and self sign-up (§4.14, §4.15; D26, D30, D32) — all need SMTP
@@ -66,6 +72,7 @@ _BOUNDS: dict[str, tuple[int, int]] = {
     "session_idle_minutes": (5, 7 * 24 * 60),
     "session_absolute_hours": (1, 90 * 24),
     "step_up_minutes": (1, 60),
+    "step_up_routine_minutes": (1, 24 * 60),
     "password_min_length": (8, 128),
     "key_default_days": (1, 3650),
     "key_max_days": (1, 3650),

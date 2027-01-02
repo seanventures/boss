@@ -77,3 +77,5 @@ class MePermissionsResponse(_Frozen):
     permissions: list[str]              # catalogue keys, sorted
     step_up_fresh_until: Optional[datetime]
     catalogue_fingerprint: str          # permissions_gen.CATALOGUE_FINGERPRINT
+    #: The same for a routine step-up permission (authz.ROUTINE_STEP_UP: the longer window).
+    routine_step_up_fresh_until: Optional[datetime] = None
