@@ -232,8 +232,8 @@ def execute_seed_job(engine, settings, *, job_id, worker_id, lease_token):
         try:
             job = JobLeaseService(settings).require_active_lease(connection, worker_id, job_id,
                                                                  lease_token)
-        except LeaseNotFoundError as exc:
-            return {"status": "failed", "retry": False, "error": f"lease: {exc}"}
+        except LeaseNotFoundError:
+            return {"status": "failed", "retry": False, "error": "the job's lease is not held"}
     project_id = str(job.get("project_id") or "")
     try:
         with engine.begin() as connection:
@@ -245,8 +245,10 @@ def execute_seed_job(engine, settings, *, job_id, worker_id, lease_token):
                        project_id, {"parts": list(LATER_PARTS)})
         return {"status": "succeeded", **done}
     except Exception as error:  # noqa: BLE001 — the queue retries; the project works meanwhile
-        _log.warning("project seed: job %s failed", job_id, exc_info=True)
-        return {"status": "failed", "retry": True, "error": str(error)[:300]}
+        # The cause is in the log; the answer names only its kind (never a trace to a caller).
+        _log.warning("project seed job failed", exc_info=True)
+        return {"status": "failed", "retry": True,
+                "error": f"the project seed failed ({type(error).__name__})"}
 
 
 def _seed_connected(connection, settings, project_id, *, actor):

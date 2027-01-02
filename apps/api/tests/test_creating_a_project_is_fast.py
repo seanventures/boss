@@ -152,3 +152,61 @@ def test_the_worker_leases_and_dispatches_the_seed_job():
 
     assert '"project.seed"' in inspect.getsource(runner)
     assert "/v1/projects/seed/execute" in inspect.getsource(control_plane)
+
+
+#: Each step of the synchronous seed, wrapped where bootstrap finds it (its profile, on record).
+STEPS = (
+    ("boss_engine.services.members", "MemberDirectoryService", "seed_default_members"),
+    ("boss_engine.services.specpack", "SpecPackService", "install_pack"),
+    ("boss_engine.services.specpack", "SpecPackService", "install_default_agent_modules"),
+    ("boss_engine.services.specpack", "SpecPackService", "skill_reference_diagnostics_for_module"),
+    ("boss_engine.services.workflow_catalogue", "seed"),
+    ("boss_engine.services.entitlements", "EntitlementBrokerService", "seed_default_sources"),
+    ("boss_engine.services.entitlements", "EntitlementBrokerService", "list_skills"),
+    ("boss_engine.bootstrap", "seed_system_skills"),
+    ("boss_engine.services.skill_definitions", "drop_unrunnable_grants"),
+    ("boss_engine.services.skill_definitions", "sync_role_skills"),
+    ("boss_engine.services.toolchain_registry", "ToolchainRegistryService", "seed_sources"),
+    ("boss_engine.bootstrap", "ensure_mcp_server"),
+    ("boss_engine.bootstrap", "_seed_shipped_cast"),
+    ("boss_engine.bootstrap", "seed_default_event_subscriptions"),
+    ("boss_engine.services.feature_catalog", "FeatureCatalog", "seed_from_traceability"),
+    ("boss_engine.services.work_orchestration", "WorkOrchestrationService", "seed_defaults"),
+    ("boss_engine.services.agent_bus", "A2AService", "create_channel"),
+    ("boss_engine.services.org_models", "sync_for"),
+    ("boss_engine.identity.captain_authority", "ensure_for_project"),
+    ("boss_engine.services.agent_identity", "sealing_once"),
+)
+
+
+def test_the_synchronous_seed_step_by_step(engine, world, record_property, monkeypatch):
+    """Where the synchronous seed's time goes, warm (no assertion: the budget test holds it)."""
+    import importlib
+
+    _make(engine, world, background=True)      # warm: the API process is, after its first read
+    counter, stop = _counted(engine)
+    took: dict[str, list] = {}
+
+    def wrap(label, fn):
+        def inner(*a, **k):
+            n0, t0 = counter["n"], time.perf_counter()
+            try:
+                return fn(*a, **k)
+            finally:
+                got = took.setdefault(label, [0.0, 0])
+                got[0] += time.perf_counter() - t0
+                got[1] += counter["n"] - n0
+        return inner
+
+    for target in STEPS:
+        module = importlib.import_module(target[0])
+        owner = getattr(module, target[1]) if len(target) == 3 else module
+        monkeypatch.setattr(owner, target[-1], wrap(".".join(target[1:]), getattr(owner, target[-1])))
+    try:
+        _pid, secs = _make(engine, world, background=True)
+    finally:
+        stop()
+    record_property("warm_sync_s", round(secs, 3))
+    record_property("warm_sync_statements", counter["n"])
+    for label, (s, n) in sorted(took.items(), key=lambda kv: -kv[1][0]):
+        record_property(f"step_{label}", f"{s:.3f}s/{n}")
