@@ -708,8 +708,12 @@ class BudgetGovernor:
             "    AND cs.reservation_id=r.id AND cs.status IN ('applying','needs_reconciliation')) "
             # New holds, and holds a card still asks about (one per reservation, or the group
             # card of before 2026-11-07). A hold a person already answered is left as answered.
-            "AND (NOT EXISTS (SELECT 1 FROM events e WHERE e.entity_id=r.id "
-            "     AND e.event_type='budget.reservation_reconciliation_required') "
+            # The event is looked up IN THE HOLD'S PROJECT (it was always emitted there): by
+            # entity_id alone no index applies, so this hashed a parallel scan of every events
+            # partition (~600 MB read, 0.65 s) on every budget read, reserve and job claim.
+            "AND (NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id=r.project_id "
+            "     AND e.event_type='budget.reservation_reconciliation_required' "
+            "     AND e.entity_id=r.id) "
             "  OR EXISTS (SELECT 1 FROM decisions d WHERE d.project_id=r.project_id "
             "     AND d.status = ANY(:open_statuses) "
             "     AND d.recommendation->>'action'='verify_provider_outcome_then_settle_or_release' "

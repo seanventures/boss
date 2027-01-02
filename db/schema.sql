@@ -19847,3 +19847,24 @@ UPDATE secret_material
         OR ref_key LIKE 'BOSS\_LLM\_GATEWAY\_%'
         OR ref_key = 'boss_host_jobs_seed'
         OR ref_key LIKE 'trace\_payload/%');
+
+-- HOT-PATH LOOKUPS THAT HAD NO INDEX (perf/hot-query-plans, 2027-01-01). Measured on the 8 GB
+-- laptop install (receipts 284k rows / 451 MB, cost_receipts 135k, artifacts 4k wide rows with
+-- 3.4M sequential scans since the stats reset):
+--   * the Projects list's "launched in Easy Mode" and "waiting for consent" reads filter a
+--     project's receipts by effect_kind: 0.78 s a project cold, through every receipt it has;
+--   * a budget hold's outcome is found by the receipt that names it (effect_scope.
+--     budget_reservation_id) and by the cost receipt that settled it (reservation_id), on every
+--     expired-hold sweep and on every workflow cost estimate's panel check: sequential scans;
+--   * artifacts are read by project and type, and by task, on the Task Board, merges and panels.
+CREATE INDEX IF NOT EXISTS idx_receipts_project_effect_kind
+  ON receipts(project_id, effect_kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_receipts_budget_reservation
+  ON receipts((effect_scope->>'budget_reservation_id'))
+  WHERE (effect_scope->>'budget_reservation_id') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cost_receipts_reservation
+  ON cost_receipts(reservation_id) WHERE reservation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_artifacts_project_type
+  ON artifacts(project_id, artifact_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task
+  ON artifacts(task_id) WHERE task_id IS NOT NULL;
