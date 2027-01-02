@@ -310,6 +310,8 @@ P0:
   # enterprise lane (docs/operations/TEST_TIERS.md).
   release:
     - scripts/e2e-gate.sh plumbing
+    # ... its last row: a scripted build asked a question (answered) and guided ("applied"),
+    # through the API's build conversation (tests/e2e/gate/build_chat.py)
     - scripts/e2e-gate.sh engines
     # The core use cases (schema, workflows start→approve→complete/retry/cancel, a build to its
     # PR, statements per page, every main console page) — also on every merge (core-smoke.yml)
@@ -331,6 +333,10 @@ P1:
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
     - scripts/tests/test_reference_deployments.py
+    # The build conversation (stream build-chat): a running build answers from its live record
+    # (stage, plan, turns, changed files) in the one first call; guidance acknowledged with the
+    # stage that reads it, read and applied; replies finished by any instance; Ask BOSS handoff
+    - engine/tests/test_build_conversation.py
     # ... and an offline install probes no public host (the environment watcher's readings)
     - engine/tests/test_an_offline_install_probes_no_public_host.py
     # Phase 3, regulatory mapping: the control library, the deterministic obligation-to-control-to-code
@@ -529,6 +535,10 @@ P1:
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
+    # The build conversation over HTTP: a question answered through the one agent turn, guidance
+    # acknowledged with the plan (and through POST …/steer), a finished build refused with the
+    # retry, and a second API process reading the thread the first wrote
+    - apps/api/tests/test_build_conversation_over_http.py
     # Phase 3 regulatory mapping over HTTP: step-up on every write, the verified actor on a decision
     - apps/api/tests/test_regulatory_mapping_api.py
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
@@ -580,6 +590,9 @@ P1:
     # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
     - apps/api/tests/test_solution_packs_api.py
   web:
+    # The build chat on the running-build screen: thinking…, the answer's files into the code
+    # browser, Ask and Guide, no guidance once the build ended
+    - apps/web/tests/the-build-chat-answers-while-it-builds.test.tsx
     - apps/web/tests/a-promised-deploy-is-always-asked.test.ts
     # Workflows and run card
     - apps/web/tests/a-step-panel-leads-with-the-run.test.tsx
