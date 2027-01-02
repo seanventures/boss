@@ -61,7 +61,7 @@ export function KgLoading({ nodes }: { nodes?: number | null }) {
     return () => clearTimeout(t);
   }, []);
   return (
-    <div className="kg-work kg-work-loading" data-testid="kg-loading" aria-busy="true">
+    <div className="kg-work kg-work-loading" data-testid="kg-loading" aria-busy="true" data-skeleton>
       <div className="kg-col-tree">
         <div className="kg-skel-rows" aria-hidden>
           {Array.from({ length: 14 }, (_, i) => <span key={i} className="kg-skel-row" style={{ width: `${48 + ((i * 37) % 46)}%` }} />)}
@@ -90,7 +90,7 @@ export function CanvasLoading({ nodes }: { nodes?: number | null }) {
     return () => clearTimeout(t);
   }, []);
   return (
-    <div className="kg-canvas-loading" data-testid="kg-canvas-loading" aria-busy="true">
+    <div className="kg-canvas-loading" data-testid="kg-canvas-loading" aria-busy="true" data-skeleton>
       <div className="kg-shimmer" aria-hidden />
       <p className="kg-loading-note" role="status" data-testid="kg-loading-note">
         {slow ? `Reading ${nodes ? `${nodes.toLocaleString("en-US")} nodes` : "the graph"}…` : <span className="ag-sr">Loading the graph</span>}

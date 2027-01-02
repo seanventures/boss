@@ -343,7 +343,7 @@ export function Empty({ icon = Folders, title, line, children, testid, tone = "b
 /** Loading: the shape of what is coming, never a spinner over nothing. */
 export function Loading({ rows = 3, label = "Loading" }: { rows?: number; label?: string }) {
   return (
-    <div className="px-stack" role="status" aria-live="polite" aria-label={label} data-testid="px-loading">
+    <div className="px-stack" role="status" aria-live="polite" aria-label={label} data-testid="px-loading" data-skeleton>
       {Array.from({ length: rows }, (_, i) => <div key={i} className="px-skel" style={{ minHeight: i ? 72 : 110 }} />)}
     </div>
   );

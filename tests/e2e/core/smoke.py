@@ -68,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from e2e.harness import REPO_ROOT  # noqa: E402
 from e2e.harness.client import Api, ApiError, owner_api  # noqa: E402
 from e2e.harness.target import Target, TargetError  # noqa: E402
+from e2e.layout_stability import cls as layout_cls  # noqa: E402
 
 PROJECT = "boss-dogfood"
 ORG = "org_boss"
@@ -1125,6 +1126,11 @@ class Page:
     ready: str = "h1"          # otherwise: this selector is on screen
 
 
+#: The key pages whose layout shift is held to layout_cls.BUDGET (the operator's recordings).
+LAYOUT_KEY_PAGES = frozenset({"command_center", "projects", "project", "code_tasks", "build_detail",
+                              "workflows", "approvals", "setup"})
+
+
 def console_pages() -> list[Page]:
     a = lambda name, area, extra="": Page(name, f"/?org={{org}}&area={area}{extra}", area)  # noqa: E731
     return [
@@ -1160,6 +1166,8 @@ class Browser:
         self._pw = sync_playwright().start()
         self.browser = self._pw.chromium.launch(headless=True)
         self.context = self.browser.new_context(viewport={"width": 1440, "height": 900})
+        # Layout shift on every page the walk opens (tests/e2e/layout_stability/cls.py).
+        layout_cls.install(self.context)
         self.page = self.context.new_page()
         self.errors: list[str] = []
         self.bad: list[str] = []
@@ -1239,6 +1247,9 @@ class Browser:
             return [all.filter(e => !hostish(e)).map(text).filter(Boolean),
                     all.filter(hostish).map(text).filter(Boolean)];
         }""") or [[], []]
+        # NOTHING JUMPS WHILE IT FILLS IN (console-no-jank, 2027-01-02): a key page whose layout
+        # shift is over the budget fails, naming what moved most.
+        shift = layout_cls.read(self.page)
         body = self.page.evaluate("() => (document.body && document.body.innerText || '').slice(0, 20000)") or ""
         boundary = ERROR_TEXT.search(body)
         errors, bad = self.take()
@@ -1255,9 +1266,14 @@ class Browser:
             problems.append("failed requests: " + ", ".join(sorted(set(bad))[:4]))
         if errors:
             problems.append("console errors: " + " | ".join(sorted(set(errors))[:3]))
+        if page.name in LAYOUT_KEY_PAGES:
+            over = layout_cls.verdict(page.name, shift)
+            if over:
+                problems.append(over)
         need(not problems, f"{path}: " + "; ".join(problems))
         note = f" (host: {host[0]})" if host else ""
-        return f"{path} loaded in {took:.2f}s{note}"
+        cls_note = f", CLS {shift['cls']:g}" if shift.get("cls") is not None else ""
+        return f"{path} loaded in {took:.2f}s{cls_note}{note}"
 
     def _ready_desc(self, page: Page) -> str:
         return f'main[data-active="{page.area}"]' if page.area else page.ready

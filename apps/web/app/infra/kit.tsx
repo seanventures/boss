@@ -202,7 +202,7 @@ export function Empty({ children, testId }: { children: React.ReactNode; testId?
 
 export function Skeleton({ testId }: { testId: string }) {
   return (
-    <div className="ag-live-skeleton" aria-busy="true" data-testid={testId}>
+    <div className="ag-live-skeleton" aria-busy="true" data-testid={testId} data-skeleton>
       <span className="ag-sr">Loading</span>
       <div className="ag-live-skel-rows"><i /><i /><i /></div>
     </div>
