@@ -300,7 +300,9 @@ class GitHubMergeAuthorizationService:
         row = self._locked(connection, project_id, authorization_id)
         reviewer = self._required_text(actor, "actor")
         evidence = dict(review_evidence or {})
-        if reviewer == row["created_by"]:
+        from ..identity.principal_ids import same_principal
+
+        if same_principal(connection, reviewer, row["created_by"]):
             raise GitHubMergeAuthorizationStateError(
                 "Merge authorization requires an independent approver."
             )

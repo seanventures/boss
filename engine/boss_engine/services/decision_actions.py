@@ -1195,6 +1195,11 @@ ATTENTION = ("needs_action", "expired", "resolved")
 
 #: The statuses a needs_action or expired decision can be in. A reader that selects in SQL
 #: selects these and classifies the rows with `attention`; the rule itself is never in SQL.
+#: An open question no step of a running workflow waits on stops counting towards the bell
+#: after this many days (DecisionService.retire_unwaited): it moves to Expired, still answerable.
+UNWAITED_AFTER_DAYS = 14
+UNWAITED_NOTE = ("No work waits on this any more, so it no longer counts as needing you. "
+                 "Nothing was applied; it can still be answered under Expired.")
 ATTENTION_CANDIDATE_STATUSES = ("pending", "delegated", "revision_requested", "expired")
 #: The statuses a needs_action decision can be in (the same, without expired).
 NEEDS_ACTION_CANDIDATE_STATUSES = ("pending", "delegated", "revision_requested")

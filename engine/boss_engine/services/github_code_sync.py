@@ -539,7 +539,9 @@ class GitHubCodeSyncService:
             raise GitHubCodeSyncStateError(
                 f"Resolution plan is {plan['status']} and cannot be approved."
             )
-        if plan["created_by"] == actor:
+        from ..identity.principal_ids import same_principal
+
+        if same_principal(connection, plan["created_by"], actor):
             raise GitHubCodeSyncStateError(
                 "Resolution plans require an independent reviewer."
             )

@@ -609,6 +609,24 @@ def _refuse_a_repo_in_use(db, org_id: str, repo_ids: list[str]) -> None:
                         "a second project on the same code needs “Make a separate project anyway”.")})
 
 
+def _may_start_again(db, ctx, project_id: str, seed: dict[str, Any], actor: str) -> bool:
+    """The made-but-not-started project's Start: its creator (the same PRINCIPAL, whatever string
+    was stored), or a signed-in caller who holds workflow_run:start on the project (the PDP
+    decides, never a string: an Owner or Admin who did not make it may start it too)."""
+    from boss_engine.identity.principal_ids import is_principal, same_principal
+
+    creator = seed.get("created_by")
+    if ctx is None:
+        return same_principal(db, creator, actor)
+    if is_principal(db, ctx, creator):
+        return True
+    from boss_engine.identity import authz
+    from boss_engine.identity.scope import ResolvedScope
+
+    return authz.check(ctx, P.WORKFLOW_RUN_START.value,
+                       ResolvedScope.in_project(ctx.principal.org_id, project_id)).allowed
+
+
 def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, Any]:  # noqa: C901
     from apps.api.app import identity_guard, main
     from boss_engine.multirepo import components, project_repos, registry
@@ -674,13 +692,18 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
         with begin(_engine) as db:
             _require_project(db, body.project_id)
             seed = add_project.seed_of(db, body.project_id)
-            if not seed or seed.get("created_by") != actor:
+            # WHO MAY START IT AGAIN (2027-01-01): its creator, compared by PRINCIPAL (never the
+            # raw actor string), or anyone holding this project's workflow_run:start. A second
+            # Owner on the install (the operator's browser, a passkey account) was
+            # told "That project was not made here" because their id was not the creator's.
+            if not seed or not _may_start_again(db, ctx, body.project_id, seed, actor):
                 raise Refused("project", 409, {"error": "not_a_new_project", "message":
                                                "That project was not made here; start work on "
                                                "it from its Work tab."})
             org_id = _org(db, body.project_id)
             repos = [{"full_name": r} for r in (seed.get("picks") or {}).get("repos") or []]
         pid = body.project_id
+        creator, just_created = seed.get("created_by"), False
         if kind == "idea":
             run_input = _run_input(body, brief, repos[0]["full_name"] if len(repos) == 1 else None)
     else:
@@ -705,6 +728,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
             except ValueError as error:
                 raise Refused("project", 422, {"error": "bad_project", "message": str(error)}) from None
             pid = str(created["project_id"])
+            creator, just_created = actor, True
             steps.append({"key": "project", "ok": True, "label": "Project created"})
 
             # where the code lives: repositories, or a folder on a host
@@ -905,7 +929,8 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
         href = project_href(pid, tab="onboarding")
     else:
         try:
-            started = _start(request, body, pid, org_id, run_input, actor)
+            started = _start_consenting(request, body, pid, org_id, run_input, actor,
+                                        creator=creator, just_created=just_created)
         except HTTPException as exc:
             # Only the start could refuse this (a consent grant, a pre-check): the project is
             # kept, and the same call with retry.project_id starts it — or, after a cancel or a
@@ -1086,6 +1111,44 @@ def _connectors_checked(request: Request, db, body: CreateAndStartBody, pid: str
                                  actor_id=actor_id, write=False)
     except TemplateError as exc:
         raise Refused("connectors", exc.status, {**exc.body}) from None
+
+
+def _consent_asked(error: Exception) -> Optional[dict[str, Any]]:
+    """The consent body a refused start carries (409 consent_required), else None."""
+    from boss_engine.identity import consent_by_creation
+
+    said = getattr(error, "detail", None) if isinstance(error, HTTPException) else getattr(error, "body", None)
+    return dict(said) if consent_by_creation.is_consent_request(said) else None
+
+
+def _start_consenting(request: Request, body: CreateAndStartBody, pid: str, org_id: str,
+                      run_input: dict[str, Any], actor: str, *, creator: Optional[str],
+                      just_created: bool) -> dict[str, Any]:
+    """CREATING THE PROJECT IS THE CONSENT (identity/consent_by_creation.py): the start, and when
+    it asks for the person's consent to the agents, that consent recorded from the create (a
+    grant for exactly what it asked, audited) and the same start sent once more. Anyone whose
+    Start is not their own consent (a member starting another person's project on a multi-person
+    install) still gets the 409, and the project page shows the consent inline."""
+    from apps.api.app import identity_guard
+    from boss_engine.identity import consent_by_creation
+    from boss_engine.identity.grants import GrantRefused
+
+    try:
+        return _start(request, body, pid, org_id, run_input, actor)
+    except (HTTPException, Refused) as error:
+        asked = _consent_asked(error)
+        if asked is None:
+            raise
+        ctx = identity_guard.request_auth(request)
+        try:
+            with begin(_engine) as db:
+                if not consent_by_creation.may_consent_by_creating(
+                        db, ctx, creator=creator, just_created=just_created):
+                    raise error
+                consent_by_creation.grant_from_creation(db, ctx, asked, project_id=pid)
+        except GrantRefused:
+            raise error from None
+    return _start(request, body, pid, org_id, run_input, actor)
 
 
 def _start(request: Request, body: CreateAndStartBody, pid: str, org_id: str,

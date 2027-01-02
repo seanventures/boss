@@ -82,6 +82,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # fix_authority: the org default "agents fix failures with the starter's authority" widened
     # a person's fixer grant or moved a run onto it
     "delegation.org_default_applied",
+    # consent_by_creation: creating a project through Add project is the person's consent to its
+    # agents ("consent given by creating the project"), recorded beside the grant it made
+    "delegation.consent_by_creation",
     "token.issued", "token.exchanged", "token.denied", "credential.handed_out",
     "egress.denied",
     # vault

@@ -567,7 +567,9 @@ class ToolchainRegistryService:
         if row["status"] in {"approved", "rejected"}:
             raise ToolchainImportError("Toolchain candidate review is already terminal.")
         findings = row["findings"] or []
-        if decision == "approve" and actor == row["import_created_by"]:
+        from ..identity.principal_ids import same_principal
+
+        if decision == "approve" and same_principal(connection, actor, row["import_created_by"]):
             raise ToolchainImportError(
                 "Candidate approval requires a reviewer independent from the importer."
             )
