@@ -7,8 +7,9 @@ spec pack (2.0 s), the agents' skill grants (1.2 s, a dozen reads per grant), th
 catalogue (0.7 s; every publish re-read and re-linted every agent), the MCP grants (0.7 s), the
 Agent Studio catalog (0.6 s). Now:
 
-  * what a first run needs is seeded in the request, and the rest (bootstrap.LATER_PARTS) by the
-    `project.seed` job queued in the same transaction;
+  * what a first run needs is seeded in the request (its agents, their skills, the delivery
+    catalogue, the MCP servers and every MCP and connector grant), and the rest
+    (bootstrap.LATER_PARTS) by the `project.seed` job queued in the same transaction;
   * the grants and the publishes read the project's agents, skills and rules once, not per row;
   * a persona is linted once per content, not on every read.
 
@@ -122,6 +123,30 @@ def test_create_answers_within_its_budget_and_the_job_seeds_the_rest(engine, wor
     record_property("seed_later_s", round(time.perf_counter() - started, 3))
     for name, sql in SEEDED.items():
         assert _rows(engine, sql, fast) == _rows(engine, sql, whole), name
+
+
+def test_a_run_started_right_after_create_reaches_its_agents_mcp_tools(engine, world):
+    """The MCP servers and every grant to them are made in Create itself, never by the job: a run
+    started the moment Create answers reads its agents' tools through `agent_steps.holdings`
+    (what the runtime offers an agent), and each agent holds exactly what a whole seed gives it."""
+    from boss_engine.services.agent_steps import holdings
+
+    whole, _ = _make(engine, world, background=False)
+    fast, _ = _make(engine, world, background=True)
+    with engine.connect() as db:
+        queued = db.execute(text("SELECT count(*) FROM jobs WHERE project_id = :p AND kind = :k "
+                                 "AND status = 'queued'"),
+                            {"p": fast, "k": bootstrap.PROJECT_SEED_JOB}).scalar()
+        assert queued == 1, "the job has not run: this is the moment a first run starts"
+        now = holdings(db, get_settings(), fast)
+        full = holdings(db, get_settings(), whole)
+    tools = {role: sorted((held or {}).get("mcp") or []) for role, held in now.items()}
+    assert any(tools.values()), "no agent holds an MCP server right after Create"
+    for role, servers in tools.items():
+        assert servers == sorted((full.get(role) or {}).get("mcp") or []), role
+    assert _rows(engine, SEEDED["role_mcp"], fast) <= _rows(engine, SEEDED["role_mcp"], whole)
+    core = {r for r in tools} & {r for r, _s in _rows(engine, SEEDED["role_mcp"], whole)}
+    assert {r for r, _s in _rows(engine, SEEDED["role_mcp"], fast)} == core
 
 
 def test_the_seed_job_runs_under_its_lease(engine, world, monkeypatch):

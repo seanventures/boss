@@ -203,11 +203,11 @@ def seed_project_defaults(
 
 
 #: What `seed_project_later` seeds (and `seed_project_defaults(later=True)` leaves to it): the
-#: connector catalog and the MCP servers the roles name, the shipped cast's grants again (now that
-#: those servers exist), the spec pack's governance workflows, the Agent Studio catalog and the
-#: agents' templates. Each is idempotent, so running it twice changes nothing.
-LATER_PARTS = ("connectors", "role_mcp", "shipped_cast", "specpack_workflows", "agent_studio",
-               "agent_templates")
+#: shipped cast's archetypes and their grants, the spec pack's governance workflows, the Agent
+#: Studio catalog and the agents' templates. Never the MCP and connector grants: those are in
+#: Create itself (a run started at once reaches its agents' tools). The job repeats them first,
+#: in the whole seed's order; each part is idempotent, so running it twice changes nothing.
+LATER_PARTS = ("shipped_cast", "specpack_workflows", "agent_studio", "agent_templates")
 
 
 def seed_project_later(connection, settings, project_id, *, specpack=None, actor="bootstrap"):
@@ -434,8 +434,10 @@ def _seed_project_defaults(
             # tier, and one they removed stays removed. See ensure_mcp_server.
             respect_operator=True, _seed=True,
         )
+    # THE MCP AND CONNECTOR GRANTS ARE NEVER LATER: a run started the moment Create answers
+    # reaches its agents' tools, so the servers and the grants exist before the project does.
+    _seed_connected(connection, settings, project_id, actor=actor)
     if not later:
-        _seed_connected(connection, settings, project_id, actor=actor)
         # (Later, the shipped cast's archetypes and their grants: the roles a first run staffs
         # were born with the core pack above.)
         _seed_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
