@@ -98,7 +98,7 @@ def _fake_helper(tmp_path: Path) -> Path:
     """boss-sandbox-exec's shape (`run <uid> -- cmd…`), running cmd as this test's own uid."""
     helper = tmp_path / "boss-sandbox-exec"
     helper.write_text('#!/bin/sh\n[ "$1" = run ] && [ "$3" = -- ] || exit 64\nshift 3\nexec "$@"\n')
-    helper.chmod(0o755)
+    helper.chmod(0o700)
     return helper
 
 
@@ -113,7 +113,7 @@ def test_in_a_sandboxed_run_the_context_file_is_0600_made_by_the_run_uid_and_rem
 
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    os.chmod(run_dir, 0o775)          # even a directory others could enter: the file is 0600
+    os.chmod(run_dir, 0o770)          # a directory its group may enter: the file is still 0600
     monkeypatch.setattr(sandbox_identity, "current", lambda: _Ident(run_dir))
     monkeypatch.setattr(sandbox_identity, "helper_path", lambda: _fake_helper(tmp_path))
     token = code_agent._PROMPT_FILES.set([])
@@ -140,7 +140,7 @@ def test_no_helper_or_a_failed_write_passes_the_context_inline(monkeypatch, tmp_
     assert code_agent._system_prompt_file("TASK CONTEXT") is None
     broken = tmp_path / "broken-helper"
     broken.write_text("#!/bin/sh\nexit 1\n")
-    broken.chmod(0o755)
+    broken.chmod(0o700)
     monkeypatch.setattr(sandbox_identity, "helper_path", lambda: broken)
     assert code_agent._system_prompt_file("TASK CONTEXT") is None
     assert list(run_dir.iterdir()) == []
